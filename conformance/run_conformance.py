@@ -69,6 +69,7 @@ def _schema_errors(value, spec, where="document"):
         if len(value) < spec.get("minLength", 0): errors.append(f"{where}: too short")
         if "pattern" in spec and not re.fullmatch(spec["pattern"], value): errors.append(f"{where}: pattern mismatch")
     if _is_num(value) and "minimum" in spec and value < spec["minimum"]: errors.append(f"{where}: below minimum")
+    if _is_num(value) and "maximum" in spec and value > spec["maximum"]: errors.append(f"{where}: above maximum")
     if isinstance(value, list):
         if len(value) < spec.get("minItems", 0): errors.append(f"{where}: too few items")
         if "items" in spec:

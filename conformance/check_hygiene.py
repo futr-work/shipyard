@@ -52,7 +52,7 @@ def _load_extra(path):
 def _repo_files():
     for path in ROOT.rglob("*"):
         parts = path.relative_to(ROOT).parts
-        if ".git" not in parts and "__pycache__" not in parts and ".shipyard" not in parts and (path.is_symlink() or not path.is_dir()): yield path
+        if ".git" not in parts and "__pycache__" not in parts and ".shipyard" not in parts and ".venv" not in parts and ".pytest_cache" not in parts and (path.is_symlink() or not path.is_dir()): yield path
 
 def main(argv=None):
     parser = argparse.ArgumentParser(); parser.add_argument("--extra-banned-file", action="append", default=[]); parser.add_argument("--json", action="store_true")
