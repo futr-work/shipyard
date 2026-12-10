@@ -131,21 +131,23 @@ that work happened.
 
 ## The five gates in practice
 
-`bin/sy` turns the mechanics into an executable route:
+`bin/sy` turns the mechanics into an executable route. The five gates are
+visible in the command path:
 
-1. `sy check --packet ...` loads and digests the Order, normalizes its durable
-   identity, checks Material Readiness, checks adapter-family separation, and
-   refuses a saturated WIP cap.
-2. `sy sling --packet ... --dock local` reserves bounded work and creates an
-   isolated worktree for the Formula run.
-3. The builder must leave a descended commit. Declared pre-outfit commands
-   run before the changed paths can pass the configured target-zone gate.
-4. A verifier then inspects that exact commit, independently of the builder;
-   the run fails closed when the verdict, reviewed commit, or cost receipt is
-   missing or malformed.
-5. Drydock promotion records the result, updates the Logbook and Bridge
-   projection, and leaves evidence for the next Order. A forced WIP decision
-   carries an explicit reason rather than silently bypassing the gate.
+1. `sy check --packet ...` is the Material Readiness gate: it loads and
+   digests the Order, normalizes its durable identity, checks the target zone,
+   acceptance commands, adapter-family separation, and WIP capacity.
+2. `sy sling --packet ... --dock local` is the Zone and Pre-Outfit gate: it
+   reserves bounded work and creates an isolated worktree for the Formula run.
+3. The builder must leave a descended commit; declared tests, lint, and
+   conformance commands run before changed paths can pass the target-zone gate.
+4. The verifier is the Dimensional Control gate: it inspects that exact commit
+   independently, and fails closed when the verdict, reviewed commit, schema
+   shape, or cost receipt is missing or malformed.
+5. Drydock is the Pull gate: promotion consumes verified evidence, updates the
+   Logbook and Bridge projection, and leaves capacity for the next Order. A
+   forced WIP decision carries an explicit reason rather than silently
+   bypassing the gate.
 
 The command is small because the discipline is explicit. Ship Yard does not
 try to make prompts magical. It makes dispatch, integration, verification,

@@ -104,6 +104,7 @@ class ConformanceTests(unittest.TestCase):
             except (OSError, NotImplementedError): toml_link = None
             if toml_link:
                 self.assertEqual(rc._validate_formula_toml(toml), [])
+                with self.assertRaises(OSError): rc._read_bytes(toml_link)
                 self.assertTrue(any("formula TOML unreadable" in error for error in rc._validate_formula_toml(toml_link)))
 
     def test_hygiene_dynamic_fixtures(self):
