@@ -1,4 +1,4 @@
-import json, sys, tempfile, unittest
+import json, math, sys, tempfile, unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -26,6 +26,11 @@ class ConformanceTests(unittest.TestCase):
         task = self.example("task-packet"); task["task_id"] = "tsk_BAD"; self.assertTrue(rc.validate_document("task-packet", task))
         task["task_id"] = "tsk_valid123"; task["capture_sha256"] = "bad"; self.assertTrue(rc.validate_document("task-packet", task))
         memory = self.example("memory"); memory["idempotency_key"] = "  "; self.assertTrue(rc.validate_document("memory", memory))
+        memory = self.example("memory"); memory["admission_control"]["admitted"] = "yes"; self.assertTrue(rc.validate_document("memory", memory))
+        memory = self.example("memory"); memory["admission_control"]["score"] = True; self.assertTrue(rc.validate_document("memory", memory))
+        memory = self.example("memory"); memory["admission_control"]["score"] = 1.1; self.assertTrue(rc.validate_document("memory", memory))
+        memory = self.example("memory"); memory["admission_control"]["score"] = math.nan; self.assertTrue(rc.validate_document("memory", memory))
+        memory = self.example("memory"); memory["surface"]["operations"] = ["forget"]; self.assertTrue(rc.validate_document("memory", memory))
         for value in ("NaN", "Infinity", "-Infinity"):
             with self.assertRaises(ValueError): json.loads(value, parse_constant=rc._reject_constant)
 
@@ -49,6 +54,8 @@ class ConformanceTests(unittest.TestCase):
         self.assertTrue(rc.validate_document("formula", formula))
 
     def test_gate_and_schema_boolean_boundaries(self):
+        gates = self.example("gates"); gates["require_cross_family_verification"] = False; gates["producer_family"] = None; gates["verifier_family"] = None
+        self.assertEqual(rc.validate_document("gates", gates), [])
         gates = self.example("gates"); gates["untrusted_input_airgap"] = False
         self.assertTrue(rc.validate_document("gates", gates))
         gates = self.example("gates"); gates["require_cross_family_verification"] = True; gates["producer_family"] = None
@@ -84,8 +91,18 @@ class ConformanceTests(unittest.TestCase):
             except (OSError, NotImplementedError): link = None
             if link: 
                 with self.assertRaises(OSError): rc.read_json(link)
+            nonfinite = base / "nonfinite.json"; nonfinite.write_text('{"value": NaN}')
+            with self.assertRaises(ValueError): rc.read_json(nonfinite)
+            infinity = base / "infinity.json"; infinity.write_text('{"value": Infinity}')
+            with self.assertRaises(ValueError): rc.read_json(infinity)
             huge = base / "huge.json"; huge.write_bytes(b"{" + b" " * (rc.MAX_BYTES + 1))
             with self.assertRaises(ValueError): rc.read_json(huge)
+
+            toml = base / "formula.toml"; toml.write_text("[steps]\n")
+            toml_link = base / "formula-link.toml"
+            try: toml_link.symlink_to(toml)
+            except (OSError, NotImplementedError): toml_link = None
+            if toml_link: self.assertTrue(rc._validate_formula_toml(toml_link))
 
     def test_hygiene_dynamic_fixtures(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -94,5 +111,11 @@ class ConformanceTests(unittest.TestCase):
             secret_word = "api" + "_" + "key"
             bad.write_text(secret_word + "=" + "X" * 20 + "\n" + path_word)
             self.assertTrue(hygiene.check_file(bad))
+            quoted = base / "quoted.json"
+            quoted.write_text('{' + '"' + secret_word + '"' + ': ' + '"' + "V" * 20 + '"}')
+            self.assertTrue(hygiene.check_file(quoted))
+
+    def test_hygiene_skips_python_cache(self):
+        self.assertFalse(any("__pycache__" in path.relative_to(hygiene.ROOT).parts for path in hygiene._repo_files()))
 
 if __name__ == "__main__": unittest.main()

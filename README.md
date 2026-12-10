@@ -1,7 +1,43 @@
-# The Ship Yard Standard
+# Ship Yard
 
-The Ship Yard is **a shipyard that builds shipyards — and the ships**: a small,
-open, vendor- and domain-agnostic contract layer for recursive systems.
+> Software factories stop at `git merge`. Ship Yard is the open standard for
+> building, launching, and compounding entire fleets of autonomous systems — a
+> shipyard that builds shipyards, and the runtimes that sail.
+
+Ship Yard is a small, public contract layer for recursive autonomous systems.
+It freezes interfaces and trust boundaries while runtimes, languages, and
+domains compete behind them.
+
+## Three acts
+
+1. **Coding agents** make an interactive session a faster pair of hands.
+2. **Software factories** make production code at machine speed, then stop at
+   `git merge`.
+3. **Ship Yard** launches and operates systems, measures their economics,
+   heals failures, and compounds Lessons across a privacy-fenced fleet.
+
+## The `futr.work` Product Family
+
+| Product | Job |
+| --- | --- |
+| **Ship Yard** | The open standard and recursive architecture: Manifesto, eight contracts, Formulas, Packs, Drydock, and Conformance Suite. |
+| **Factory Pods** | The reference edge runtime implementing Ship Yard contracts: a $0-idle, MCP-native autonomous worker with Lite memory. |
+| **Worldview** | The thin check-in glass: a read-only live spatial atlas for runs, exact `$` unit cost, health, Lessons, and `Needs You` gates. |
+| **Skunkworks** | The evidence-gated R&D lab where implementations compete on conformance and benchmarks before Drydock promotion. |
+
+## The eight primitives
+
+The standard stays small. Each primitive maps directly to one schema in
+[`spec/schemas/`](spec/schemas/).
+
+1. `node.v1` — recursive identity and hierarchy.
+2. `pack.v1` — portable blueprint, capabilities, and assets.
+3. `radar.v1` — untrusted signals, outliers, and suggested action.
+4. `task-packet.v1` — portable work identity and single-writer claim.
+5. `formula.v1` — declarative workflow DAG and telemetry.
+6. `memory.v1` — scoped facts, receipts, Lessons, and recall.
+7. `gates.v1` — fail-closed review, spend, and promotion policy.
+8. `projection.v1` — read-only atlas projection with no authority.
 
 ```mermaid
 flowchart TB
@@ -9,34 +45,25 @@ flowchart TB
   K <--> A[Domain Shipyard A]
   K <--> B[Domain Shipyard B]
   K <--> C[Domain Shipyard C]
-  A <--> SA[Ships A]
-  B <--> SB[Ships B]
-  C <--> SC[Ships C]
-  A -. privacy-fenced feedback .-> K
-  B -. privacy-fenced feedback .-> K
-  C -. privacy-fenced feedback .-> K
-  K --> R[Skunkworks R&D lane]
-  R -->|conformance + Drydock promotion| K
+  A <--> PA[Live Runtimes / Pods A]
+  B <--> PB[Live Runtimes / Pods B]
+  C <--> PC[Live Runtimes / Pods C]
+  PA -. privacy-fenced telemetry .-> A
+  A -. privacy-fenced Lessons .-> PA
+  PB -. privacy-fenced telemetry .-> B
+  B -. privacy-fenced Lessons .-> PB
+  PC -. privacy-fenced telemetry .-> C
+  C -. privacy-fenced Lessons .-> PC
+  A -. lessons, receipts .-> K
+  B -. lessons, receipts .-> K
+  C -. lessons, receipts .-> K
+  K <--> S[Skunkworks Lab]
+  S -->|Conformance + benchmarks| K
 ```
 
-## The eight contracts
+## 60-second quickstart
 
-| Contract | Purpose |
-| --- | --- |
-| node.v1 | Fractal identity and hierarchy |
-| pack.v1 | Portable shipyard blueprint and assets |
-| radar.v1 | Signals, outliers, and suggested action |
-| task-packet.v1 | Portable work identity and single-writer claim |
-| formula.v1 | Declarative workflow DAG and telemetry |
-| memory.v1 | Scoped, idempotent memory and lessons |
-| gates.v1 | Fail-closed review, spend, and promotion policy |
-| projection.v1 | Read-only atlas projection |
-
-Schemas live in `spec/schemas/`; examples are executable reference documents.
-The standard freezes interfaces and trust boundaries while leaving runtimes,
-languages, and domains free to compete.
-
-## Quickstart
+Run the three checks from the repository root:
 
 ```sh
 python3 conformance/run_conformance.py --strict
@@ -44,8 +71,12 @@ python3 conformance/check_hygiene.py
 python3 -m unittest discover -s tests -p "test_*.py" -v
 ```
 
-To enable GitHub Actions CI, copy `conformance/ci.workflow.yml` to
-`.github/workflows/ci.yml`.
+The schemas and contract composition live in [`spec/`](spec/). Start with the
+founding argument in [`MANIFESTO.md`](MANIFESTO.md), then use the
+[Ship Yard Guide](guide/README.md). Agents can use [`llms.txt`](llms.txt) as
+the compact index. CI is templated in
+[`conformance/ci.workflow.yml`](conformance/ci.workflow.yml).
 
-See [MANIFESTO.md](MANIFESTO.md) for the principles and
-[spec/overview.md](spec/overview.md) for composition guidance.
+To understand a contract, read its schema beside its example. To ship a new
+implementation, make it pass the Conformance Suite, measure it in Skunkworks,
+and promote it through Drydock.
