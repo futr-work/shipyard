@@ -11,7 +11,7 @@ SCHEMA_URI = "https://json-schema.org/draft/2020-12/schema"
 def _reject_constant(value):
     raise ValueError("non-finite JSON constant: " + value)
 
-def read_json(path):
+def _read_bytes(path, max_bytes=MAX_BYTES):
     flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
     fd = None
     try:
@@ -19,13 +19,14 @@ def read_json(path):
         info = os.fstat(fd)
         if not stat.S_ISREG(info.st_mode):
             raise ValueError("not a regular file")
-        if info.st_size > MAX_BYTES:
+        if info.st_size > max_bytes:
             raise ValueError("file exceeds size limit")
         with os.fdopen(fd, "rb") as fh:
             fd = None
-            raw = fh.read(MAX_BYTES + 1)
-        if len(raw) > MAX_BYTES:
+            raw = fh.read(max_bytes + 1)
+        if len(raw) > max_bytes:
             raise ValueError("file exceeds size limit")
+        return raw
     except OSError:
         if fd is not None:
             os.close(fd)
@@ -34,7 +35,9 @@ def read_json(path):
         if fd is not None:
             os.close(fd)
         raise
-    return json.loads(raw.decode("utf-8"), parse_constant=_reject_constant)
+
+def read_json(path):
+    return json.loads(_read_bytes(path).decode("utf-8"), parse_constant=_reject_constant)
 
 def _is_num(value):
     return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
@@ -160,7 +163,23 @@ def validate_document(kind, data, spec=None):
         if not isinstance(data.get("provenance_sha256"), str) or not re.fullmatch(r"[a-f0-9]{64}", data["provenance_sha256"]): errors.append("memory: invalid provenance")
         for field in ("idempotency_key", "scope"):
             if not isinstance(data.get(field), str) or not data[field].strip(): errors.append(f"memory: empty {field}")
-        if data.get("profile") not in ("lite", "full"): errors.append("memory: invalid profile")
+        if data.get("profile") not in ("lite", "hybrid", "full"): errors.append("memory: invalid profile")
+        admission = data.get("admission_control")
+        if admission is not None:
+            if not isinstance(admission, dict):
+                errors.append("memory: admission_control must be an object")
+            else:
+                if not isinstance(admission.get("admitted"), bool): errors.append("memory: admitted must be boolean")
+                if "score" in admission and (not _is_num(admission["score"]) or not 0 <= admission["score"] <= 1): errors.append("memory: invalid admission score")
+                if "reason" in admission and (not isinstance(admission["reason"], str) or not admission["reason"].strip()): errors.append("memory: invalid admission reason")
+        surface = data.get("surface")
+        if surface is not None:
+            if not isinstance(surface, dict):
+                errors.append("memory: surface must be an object")
+            elif "operations" in surface:
+                operations = surface["operations"]
+                valid_operations = ("commit", "search", "proactive", "stats")
+                if not isinstance(operations, list) or not operations or any(operation not in valid_operations for operation in operations): errors.append("memory: invalid surface operations")
     elif kind == "radar":
         if data.get("untrusted_data") is not True: errors.append("radar: untrusted_data must be true")
         for field in ("score", "multiplier"):
@@ -172,7 +191,7 @@ def validate_document(kind, data, spec=None):
 def _validate_formula_toml(path):
     try:
         import tomllib
-        with path.open("rb") as fh: data = tomllib.load(fh)
+        data = tomllib.loads(_read_bytes(path).decode("utf-8"))
         return validate_document("formula", data)
     except Exception as exc:
         return [f"formula TOML unreadable: {exc}"]

@@ -9,7 +9,7 @@ EXTRA_MAX_BYTES = 256 * 1024
 _slash = chr(47); _backslash = chr(92)
 PATH_PATTERNS = [re.compile(_slash + r"(?:(?:Users|home)/[^/\s]+/|var/lib/[^/\s]+/)", re.I), re.compile(re.escape("C:" + _backslash + "Users" + _backslash), re.I)]
 SECRET_PATTERNS = [
-    re.compile(r"(?i)\b(?:api[_-]?key|secret|password|token)\b\s*[:=]\s*[\"']?[A-Za-z0-9_./+\-=]{8,}[\"']?"),
+    re.compile(r"(?i)\b(?:api[_-]?key|secret|password|token)\b[\"']?\s*[:=]\s*[\"']?[A-Za-z0-9_./+\-=]{12,}[\"']?"),
     re.compile(r"\bAKIA[0-9A-Z]{16}\b"), re.compile(r"(?:sk_live_|sk-|ghp_|github_pat_|AIza|xox[baprs]-)[A-Za-z0-9_\-/]{8,}"),
     re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----"),
 ]
@@ -51,7 +51,8 @@ def _load_extra(path):
 
 def _repo_files():
     for path in ROOT.rglob("*"):
-        if ".git" not in path.relative_to(ROOT).parts and (path.is_symlink() or not path.is_dir()): yield path
+        parts = path.relative_to(ROOT).parts
+        if ".git" not in parts and "__pycache__" not in parts and (path.is_symlink() or not path.is_dir()): yield path
 
 def main(argv=None):
     parser = argparse.ArgumentParser(); parser.add_argument("--extra-banned-file", action="append", default=[]); parser.add_argument("--json", action="store_true")

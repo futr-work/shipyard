@@ -1,0 +1,32 @@
+# Ship Yard agent index
+
+README.md — developer-first overview of the Ship Yard vocabulary, primitives, diagram, and quickstart.
+MANIFESTO.md — the case for Ships, recursion, durable contracts, and compounding Lessons.
+AGENTS.md — contributor rules, hygiene boundaries, and verification requirements.
+guide/README.md — guide index and roadmap.
+guide/01-beyond-software-factories.md — why merge is half the loop and how Packs scale Ships and Domain Shipyards.
+guide/02-four-layer-memory-and-honest-benchmarks.md — the Logbook, Lessons, admission, and weak-LLM retrieval tests.
+guide/03-drydock-and-skunkworks.md — canary promotion, rollback, ablation, and implementation competition.
+spec/overview.md — how the eight contracts compose and where authority stops.
+spec/schemas/node.v1.schema.json — Ship Yard identity and hierarchy contract.
+spec/schemas/pack.v1.schema.json — portable Ship or Domain Shipyard blueprint contract.
+spec/schemas/radar.v1.schema.json — Radar signal and suggested action contract.
+spec/schemas/task-packet.v1.schema.json — durable Order identity and claim contract.
+spec/schemas/formula.v1.schema.json — repeatable Formula DAG and telemetry contract.
+spec/schemas/memory.v1.schema.json — Logbook memory, four operations, and admission contract.
+spec/schemas/gates.v1.schema.json — fail-closed Drydock policy and promotion contract.
+spec/schemas/projection.v1.schema.json — read-only Bridge projection contract.
+examples/formula.json — executable Formula reference.
+examples/formulas/feature-pr.toml — TOML Formula reference.
+examples/gates.json — executable Drydock gates reference.
+examples/memory.json — hybrid Logbook with MCP surface and admission receipt.
+examples/node.json — executable Ship Yard node reference.
+examples/pack.json — executable Pack reference.
+examples/projection.json — executable Bridge reference.
+examples/radar.json — executable Radar reference.
+examples/task-packet.json — executable Order reference.
+conformance/run_conformance.py — strict, bounded, fail-closed contract verifier.
+conformance/check_hygiene.py — secret, path, and repository hygiene verifier.
+conformance/ci.workflow.yml — CI template for the two verifiers and tests.
+tests/test_conformance.py — adversarial unit coverage for contracts and hygiene.
+skunkworks/README.md — evidence-gated R&D, ablation, and weak-LLM benchmark protocol.

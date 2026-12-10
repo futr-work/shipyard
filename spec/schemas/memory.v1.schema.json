@@ -5,7 +5,9 @@
   "type": "object",
   "required": ["record_id", "idempotency_key", "profile", "scope", "kind", "provenance_sha256", "created_at", "ttl_seconds", "content", "privacy_fence"],
   "properties": {
-    "record_id": {"type": "string", "minLength": 1}, "idempotency_key": {"type": "string", "minLength": 1}, "profile": {"enum": ["lite", "full"]}, "scope": {"type": "string", "minLength": 1},
-    "kind": {"enum": ["fact", "receipt", "lesson", "quarantine"]}, "provenance_sha256": {"type": "string", "pattern": "^[a-f0-9]{64}$"}, "created_at": {"type": "string", "format": "date-time"}, "ttl_seconds": {"type": "integer", "minimum": 0}, "content": {}, "privacy_fence": {"enum": ["tenant_only", "shared_anonymized"]}
+    "record_id": {"type": "string", "minLength": 1}, "idempotency_key": {"type": "string", "minLength": 1}, "profile": {"enum": ["lite", "hybrid", "full"]}, "scope": {"type": "string", "minLength": 1},
+    "kind": {"enum": ["fact", "receipt", "lesson", "quarantine"]}, "provenance_sha256": {"type": "string", "pattern": "^[a-f0-9]{64}$"}, "created_at": {"type": "string", "format": "date-time"}, "ttl_seconds": {"type": "integer", "minimum": 0}, "content": {}, "privacy_fence": {"enum": ["tenant_only", "shared_anonymized"]},
+    "surface": {"type": "object", "properties": {"operations": {"type": "array", "minItems": 1, "items": {"enum": ["commit", "search", "proactive", "stats"]}}, "protocol": {"enum": ["mcp", "http", "cli", "embedded"]}}, "additionalProperties": false},
+    "admission_control": {"type": "object", "required": ["admitted"], "properties": {"admitted": {"type": "boolean"}, "score": {"type": "number", "minimum": 0, "maximum": 1}, "reason": {"type": "string", "minLength": 1}}, "additionalProperties": false}
   }, "additionalProperties": false
 }
