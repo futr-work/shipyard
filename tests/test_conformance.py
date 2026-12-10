@@ -122,7 +122,8 @@ class ConformanceTests(unittest.TestCase):
 
     def test_numeric_maximum_and_boolean_boundary(self):
         self.assertEqual(rc._schema_errors(1, {"maximum": 1}), [])
-        self.assertTrue(rc._schema_errors(2, {"maximum": 1}))
+        self.assertEqual(rc._schema_errors(1.0, {"maximum": 1}), [])
+        self.assertEqual(rc._schema_errors(2, {"maximum": 1}), ["document: above maximum"])
         self.assertEqual(rc._schema_errors(True, {"maximum": 1}), [])
 
     def test_hygiene_skips_virtualenv_and_pytest_cache(self):
