@@ -98,11 +98,14 @@ class ConformanceTests(unittest.TestCase):
             huge = base / "huge.json"; huge.write_bytes(b"{" + b" " * (rc.MAX_BYTES + 1))
             with self.assertRaises(ValueError): rc.read_json(huge)
 
-            toml = base / "formula.toml"; toml.write_text("[steps]\n")
+            toml = base / "formula.toml"; toml.write_text('formula_id = "test"\nversion = "1"\n\n[[steps]]\nid = "capture"\nrole = "sense"\ndepends_on = []\ngate = "receipt"\n')
             toml_link = base / "formula-link.toml"
             try: toml_link.symlink_to(toml)
             except (OSError, NotImplementedError): toml_link = None
-            if toml_link: self.assertTrue(rc._validate_formula_toml(toml_link))
+            if toml_link:
+                self.assertEqual(rc._validate_formula_toml(toml), [])
+                with self.assertRaises(OSError): rc._read_bytes(toml_link)
+                self.assertTrue(any("formula TOML unreadable" in error for error in rc._validate_formula_toml(toml_link)))
 
     def test_hygiene_dynamic_fixtures(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -117,5 +120,26 @@ class ConformanceTests(unittest.TestCase):
 
     def test_hygiene_skips_python_cache(self):
         self.assertFalse(any("__pycache__" in path.relative_to(hygiene.ROOT).parts for path in hygiene._repo_files()))
+
+    def test_numeric_maximum_and_boolean_boundary(self):
+        self.assertEqual(rc._schema_errors(1, {"maximum": 1}), [])
+        self.assertEqual(rc._schema_errors(1.0, {"maximum": 1}), [])
+        self.assertEqual(rc._schema_errors(2, {"maximum": 1}), ["document: above maximum"])
+        self.assertEqual(rc._schema_errors(True, {"maximum": 1}), [])
+
+    def test_hygiene_skips_virtualenv_and_pytest_cache(self):
+        with tempfile.TemporaryDirectory() as folder:
+            base = Path(folder)
+            (base / ".venv").mkdir()
+            (base / ".venv" / "secret.txt").write_text("api_key=" + "X" * 20)
+            (base / ".pytest_cache").mkdir()
+            (base / ".pytest_cache" / "secret.txt").write_text("api_key=" + "X" * 20)
+            original_root = hygiene.ROOT
+            hygiene.ROOT = base
+            try:
+                files = list(hygiene._repo_files())
+            finally:
+                hygiene.ROOT = original_root
+            self.assertEqual(files, [])
 
 if __name__ == "__main__": unittest.main()

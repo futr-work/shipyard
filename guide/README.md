@@ -25,8 +25,8 @@ evaluation.
 - Roadmap: exact `$` receipts, `Needs You` gates, healing runbooks, and
   promotion economics.
 
-## 04 / Compare & Evaluate
+## 04 / Constraint Management & Real Shipyard Ops
 
+- [Constraint Management and Real Shipyard Ops](04-constraint-management-and-real-shipyard-ops.md) — naval shipyard controls translated into bounded, verifiable Ship Yard operations.
 - Roadmap: conformance-first comparisons, weak-LLM retrieval scoring, and
   honest Ship benchmarks.
-- Roadmap: capability matrices, regression corpora, and reproducible reports.
