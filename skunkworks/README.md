@@ -15,6 +15,6 @@ Every candidate must:
 4. enter Drydock as a canary before any atomic cutover.
 
 Drydock promotion requires a reproducible conformance result, no unexplained
-   regressions against the incumbent, an observed canary, a tested rollback
-   path, and an explicit promotion receipt. A failed canary is data for the
-   next experiment, not permission to bypass the gate.
+regressions against the incumbent, an observed canary, a tested rollback
+path, and an explicit promotion receipt. A failed canary is data for the
+next experiment, not permission to bypass the gate.

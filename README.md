@@ -44,5 +44,8 @@ python3 conformance/check_hygiene.py
 python3 -m unittest discover -s tests -p "test_*.py" -v
 ```
 
+To enable GitHub Actions CI, copy `conformance/ci.workflow.yml` to
+`.github/workflows/ci.yml`.
+
 See [MANIFESTO.md](MANIFESTO.md) for the principles and
 [spec/overview.md](spec/overview.md) for composition guidance.

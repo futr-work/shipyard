@@ -9,6 +9,6 @@
     "observed_at": {"type": "string", "format": "date-time"}, "score": {"type": "number"}, "multiplier": {"type": "number"},
     "severity": {"enum": ["info", "notice", "warning", "critical"]}, "summary": {"type": "string", "minLength": 1},
     "target_node_id": {"type": "string", "minLength": 1}, "suggested_formula": {"type": "string", "minLength": 1},
-    "untrusted_data": {"const": true}
+    "untrusted_data": {"type": "boolean", "const": true}
   }, "additionalProperties": false
 }

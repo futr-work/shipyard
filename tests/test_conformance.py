@@ -1,4 +1,4 @@
-import json, os, stat, sys, tempfile, unittest
+import json, sys, tempfile, unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -28,6 +28,53 @@ class ConformanceTests(unittest.TestCase):
         memory = self.example("memory"); memory["idempotency_key"] = "  "; self.assertTrue(rc.validate_document("memory", memory))
         for value in ("NaN", "Infinity", "-Infinity"):
             with self.assertRaises(ValueError): json.loads(value, parse_constant=rc._reject_constant)
+
+    def test_malformed_semantic_shapes_never_raise(self):
+        cases = {
+            "task-packet": {"classification": None},
+            "formula": {"steps": {"bad": "shape"}},
+            "memory": {"profile": []},
+            "radar": {"score": None},
+            "projection": {"schema_version": []},
+            "gates": {"max_daily_cost_usd": True},
+        }
+        for kind, changes in cases.items():
+            document = self.example(kind); document.update(changes)
+            with self.subTest(kind=kind): self.assertTrue(rc.validate_document(kind, document))
+        formula = self.example("formula")
+        formula["steps"][0]["id"] = []
+        self.assertTrue(rc.validate_document("formula", formula))
+        formula = self.example("formula")
+        formula["steps"][0]["depends_on"] = [{}]
+        self.assertTrue(rc.validate_document("formula", formula))
+
+    def test_gate_and_schema_boolean_boundaries(self):
+        gates = self.example("gates"); gates["untrusted_input_airgap"] = False
+        self.assertTrue(rc.validate_document("gates", gates))
+        gates = self.example("gates"); gates["require_cross_family_verification"] = True; gates["producer_family"] = None
+        self.assertTrue(rc.validate_document("gates", gates))
+        gates = self.example("gates"); gates["require_cross_family_verification"] = True; gates["producer_family"] = " "; gates["verifier_family"] = "family"
+        self.assertTrue(rc.validate_document("gates", gates))
+        self.assertTrue(rc._schema_errors(True, {"const": 1}))
+        self.assertTrue(rc._schema_errors(1, {"const": True}))
+        self.assertTrue(rc.validate_document("unknown", {}))
+
+    def test_strict_schema_and_toml_checks(self):
+        self.assertEqual(rc.main(["--strict"]), 0)
+        self.assertTrue(rc._validate_formula_toml(ROOT / "examples" / "formulas" / "feature-pr.toml") == [])
+
+    def test_hygiene_fail_closed_and_extra_literals(self):
+        with tempfile.TemporaryDirectory() as folder:
+            base = Path(folder)
+            extra = base / "extra.txt"; extra.write_text("synthetic-ban\n# ignored\n")
+            target = base / "target.txt"; target.write_text("SYNTHETIC-BAN")
+            self.assertTrue(hygiene.check_file(target, hygiene._load_extra(extra)))
+            missing = base / "missing.txt"
+            with self.assertRaises(OSError): hygiene._load_extra(missing)
+            link = base / "link.txt"
+            try: link.symlink_to(target)
+            except (OSError, NotImplementedError): link = None
+            if link: self.assertTrue(hygiene.check_file(link))
 
     def test_safe_reader_rejects_symlink_and_oversize(self):
         with tempfile.TemporaryDirectory() as folder:
