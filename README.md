@@ -65,6 +65,15 @@ flowchart TB
 
 ## 60-second quickstart
 
+Initialize and inspect a runnable Formula CLI:
+
+```sh
+bin/sy init
+bin/sy check --packet examples/packets/sample-order.toml
+bin/sy sling --packet examples/packets/sample-order.toml --dock local
+bin/sy status --json
+```
+
 Run the three checks from the repository root:
 
 ```sh

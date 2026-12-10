@@ -1,0 +1,119 @@
+"""Configuration loading and validation for the Ship Yard CLI."""
+
+from __future__ import annotations
+
+import copy
+import os
+import stat
+import tomllib
+from pathlib import Path
+from typing import Any
+
+DEFAULT_CONFIG: dict[str, Any] = {
+    "yard": {"name": "ship-yard", "base_branch": "main"},
+    "gates": {
+        "max_wip": 2,
+        "max_revise": 2,
+        "wip_check_command": [],
+        "enforce_zone_scope": False,
+        "zone_paths": [],
+    },
+    "adapters": {
+        "builder": {"command": [], "family": "builder"},
+        "verifier": {"command": [], "family": "verifier"},
+    },
+    "dock": {
+        "pr_command": [],
+        "merge_command": [],
+    },
+}
+
+
+def _read_regular(path: Path) -> bytes:
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+    fd = os.open(path, flags)
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode):
+            raise ValueError("configuration is not a regular file")
+        if info.st_size > 2 * 1024 * 1024:
+            raise ValueError("configuration exceeds size limit")
+        with os.fdopen(fd, "rb") as handle:
+            fd = -1
+            return handle.read(2 * 1024 * 1024 + 1)
+    finally:
+        if fd >= 0:
+            os.close(fd)
+
+
+def _merge(base: dict[str, Any], update: dict[str, Any]) -> dict[str, Any]:
+    result = copy.deepcopy(base)
+    for key, value in update.items():
+        if isinstance(value, dict) and isinstance(result.get(key), dict):
+            result[key] = _merge(result[key], value)
+        else:
+            result[key] = value
+    return result
+
+
+def _command(value: Any, name: str, allow_empty: bool = True) -> list[str]:
+    if not isinstance(value, list) or any(not isinstance(item, str) or not item for item in value):
+        raise ValueError(f"{name} must be an argv list")
+    if not allow_empty and not value:
+        raise ValueError(f"{name} must not be empty")
+    return value
+
+
+def validate_config(config: dict[str, Any]) -> dict[str, Any]:
+    """Validate and return a normalized configuration."""
+    if not isinstance(config, dict):
+        raise ValueError("configuration must be a table")
+    for section in ("yard", "gates", "adapters", "dock"):
+        if not isinstance(config.get(section), dict):
+            raise ValueError(f"[{section}] must be a table")
+    yard = config["yard"]
+    if not isinstance(yard.get("name"), str) or not yard["name"].strip():
+        raise ValueError("yard.name must be non-empty")
+    if not isinstance(yard.get("base_branch"), str) or not yard["base_branch"].strip():
+        raise ValueError("yard.base_branch must be non-empty")
+    gates = config["gates"]
+    for key in ("max_wip", "max_revise"):
+        if not isinstance(gates.get(key), int) or isinstance(gates[key], bool) or gates[key] < 0:
+            raise ValueError(f"gates.{key} must be a non-negative integer")
+    _command(gates.get("wip_check_command"), "gates.wip_check_command")
+    if not isinstance(gates.get("enforce_zone_scope"), bool):
+        raise ValueError("gates.enforce_zone_scope must be boolean")
+    if not isinstance(gates.get("zone_paths"), list) or any(not isinstance(item, str) for item in gates["zone_paths"]):
+        raise ValueError("gates.zone_paths must be a list of strings")
+    adapters = config["adapters"]
+    for role in ("builder", "verifier"):
+        if not isinstance(adapters.get(role), dict):
+            raise ValueError(f"adapters.{role} must be a table")
+        section = adapters[role]
+        _command(section.get("command"), f"adapters.{role}.command")
+        if not isinstance(section.get("family"), str) or not section["family"].strip():
+            raise ValueError(f"adapters.{role}.family must be non-empty")
+    dock = config["dock"]
+    _command(dock.get("pr_command"), "dock.pr_command")
+    _command(dock.get("merge_command"), "dock.merge_command")
+    return config
+
+
+def load_config(path: str | Path = "shipyard.toml") -> dict[str, Any]:
+    """Load a TOML configuration using a no-follow, regular-file reader."""
+    target = Path(path)
+    if not target.exists():
+        return validate_config(copy.deepcopy(DEFAULT_CONFIG))
+    raw = _read_regular(target)
+    if len(raw) > 2 * 1024 * 1024:
+        raise ValueError("configuration exceeds size limit")
+    try:
+        parsed = tomllib.loads(raw.decode("utf-8"))
+    except (UnicodeDecodeError, tomllib.TOMLDecodeError) as exc:
+        raise ValueError(f"invalid TOML configuration: {exc}") from exc
+    return validate_config(_merge(DEFAULT_CONFIG, parsed))
+
+
+def render_default_config() -> str:
+    """Return a documented starter configuration."""
+    return """[yard]\nname = \"ship-yard\"\nbase_branch = \"main\"\n\n[gates]\nmax_wip = 2\nmax_revise = 2\nwip_check_command = []\nenforce_zone_scope = false\nzone_paths = []\n\n[adapters.builder]\ncommand = []\nfamily = \"builder\"\n\n[adapters.verifier]\ncommand = []\nfamily = \"verifier\"\n\n[dock]\npr_command = []\nmerge_command = []\n"""

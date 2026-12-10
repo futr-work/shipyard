@@ -1,0 +1,24 @@
+[yard]
+name = "example-yard"
+base_branch = "main"
+
+[gates]
+max_wip = 2
+max_revise = 2
+wip_check_command = []
+enforce_zone_scope = false
+zone_paths = []
+
+[adapters.builder]
+# Replace with a local executable that accepts SY_* environment variables.
+command = ["python3", "builder.py"]
+family = "builder"
+
+[adapters.verifier]
+# Replace with an independent local executable.
+command = ["python3", "verifier.py"]
+family = "verifier"
+
+[dock]
+pr_command = []
+merge_command = []

@@ -27,6 +27,16 @@ examples/radar.json — executable Radar reference.
 examples/task-packet.json — executable Order reference.
 conformance/run_conformance.py — strict, bounded, fail-closed contract verifier.
 conformance/check_hygiene.py — secret, path, and repository hygiene verifier.
+shipyard/ — stdlib-only Formula CLI implementation and runtime gates.
+shipyard/cli.py — `sy init`, `check`, `sling`, `status`, and Logbook commands.
+shipyard/config.py — safe TOML configuration loading and validation.
+shipyard/packet.py — packet loading, digesting, and Material Readiness validation.
+shipyard/engine.py — bounded builder, verifier, and Dock Formula engine.
+shipyard/logbook.py — SQLite Logbook and memory.v1 operations.
+shipyard/projection.py — atomic projection.v1 Bridge snapshots.
+bin/sy — source-checkout entry point for the Formula CLI.
+examples/shipyard.toml — documented CLI configuration template.
+examples/packets/sample-order.toml — documented runnable packet example.
 conformance/ci.workflow.yml — CI template for the two verifiers and tests.
 tests/test_conformance.py — adversarial unit coverage for contracts and hygiene.
 skunkworks/README.md — evidence-gated R&D, ablation, and weak-LLM benchmark protocol.

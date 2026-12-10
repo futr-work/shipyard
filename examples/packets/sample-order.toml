@@ -1,0 +1,7 @@
+packet_id = "pkt_sample_order"
+task_id = "tsk_sample01"
+objective = "Improve the sample package with a small, reviewable change."
+branch = "task/sample-order"
+base_branch = "main"
+target_files = ["README.md"]
+pre_outfit = ["python3 -m unittest discover -s tests -v"]
