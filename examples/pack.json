@@ -1,0 +1,1 @@
+{"id":"pack-root","version":"0.1.0","node_kind":"meta_shipyard","required_capabilities":["compose"],"domain_assets":{"brand_kits":[],"styles":[],"templates":[],"accounts":[]},"formulas":["formula-release"],"runtime_profile":{"mode":"portable"}}

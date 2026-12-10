@@ -1,0 +1,11 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://futr.work/ship-yard/spec/schemas/memory.v1.schema.json",
+  "title": "Ship Yard Memory v1",
+  "type": "object",
+  "required": ["record_id", "idempotency_key", "profile", "scope", "kind", "provenance_sha256", "created_at", "ttl_seconds", "content", "privacy_fence"],
+  "properties": {
+    "record_id": {"type": "string", "minLength": 1}, "idempotency_key": {"type": "string", "minLength": 1}, "profile": {"enum": ["lite", "full"]}, "scope": {"type": "string", "minLength": 1},
+    "kind": {"enum": ["fact", "receipt", "lesson", "quarantine"]}, "provenance_sha256": {"type": "string", "pattern": "^[a-f0-9]{64}$"}, "created_at": {"type": "string", "format": "date-time"}, "ttl_seconds": {"type": "integer", "minimum": 0}, "content": {}, "privacy_fence": {"enum": ["tenant_only", "shared_anonymized"]}
+  }, "additionalProperties": false
+}

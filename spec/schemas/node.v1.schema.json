@@ -1,0 +1,17 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://futr.work/ship-yard/spec/schemas/node.v1.schema.json",
+  "title": "Ship Yard Node v1",
+  "type": "object",
+  "required": ["id", "kind", "parent_id", "pack_ref", "capabilities", "status", "metadata"],
+  "properties": {
+    "id": {"type": "string", "minLength": 1},
+    "kind": {"enum": ["meta_shipyard", "domain_shipyard", "ship"]},
+    "parent_id": {"type": ["string", "null"]},
+    "pack_ref": {"type": "string", "minLength": 1},
+    "capabilities": {"type": "array", "items": {"type": "string"}},
+    "status": {"enum": ["active", "paused", "retired"]},
+    "metadata": {"type": "object", "additionalProperties": true}
+  },
+  "additionalProperties": false
+}

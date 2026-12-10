@@ -1,0 +1,206 @@
+#!/usr/bin/env python3
+"""Dependency-free conformance checks for Ship Yard v1 documents."""
+import argparse, json, math, os, re, stat, sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+KINDS = ("node", "pack", "radar", "task-packet", "formula", "memory", "gates", "projection")
+MAX_BYTES = 2 * 1024 * 1024
+SCHEMA_URI = "https://json-schema.org/draft/2020-12/schema"
+
+def _reject_constant(value):
+    raise ValueError("non-finite JSON constant: " + value)
+
+def read_json(path):
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+    fd = None
+    try:
+        fd = os.open(path, flags)
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode):
+            raise ValueError("not a regular file")
+        if info.st_size > MAX_BYTES:
+            raise ValueError("file exceeds size limit")
+        with os.fdopen(fd, "rb") as fh:
+            fd = None
+            raw = fh.read(MAX_BYTES + 1)
+        if len(raw) > MAX_BYTES:
+            raise ValueError("file exceeds size limit")
+    except OSError:
+        if fd is not None:
+            os.close(fd)
+        raise
+    except Exception:
+        if fd is not None:
+            os.close(fd)
+        raise
+    return json.loads(raw.decode("utf-8"), parse_constant=_reject_constant)
+
+def _is_num(value):
+    return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
+
+def _schema_errors(value, spec, where="document"):
+    errors = []
+    expected = spec.get("type")
+    if expected:
+        types = expected if isinstance(expected, list) else [expected]
+        def matches(kind):
+            if kind == "object": return isinstance(value, dict)
+            if kind == "array": return isinstance(value, list)
+            if kind == "string": return isinstance(value, str)
+            if kind == "boolean": return isinstance(value, bool)
+            if kind == "integer": return isinstance(value, int) and not isinstance(value, bool)
+            if kind == "number": return _is_num(value)
+            if kind == "null": return value is None
+            return False
+        if not any(matches(kind) for kind in types):
+            return [f"{where}: wrong type"]
+    if "const" in spec:
+        target = spec["const"]
+        if not ((type(value) is bool) == (type(target) is bool) and value == target):
+            errors.append(f"{where}: wrong constant")
+    if "enum" in spec:
+        if not any((type(value) is bool) == (type(target) is bool) and value == target for target in spec["enum"]):
+            errors.append(f"{where}: value not allowed")
+    if isinstance(value, str):
+        if len(value) < spec.get("minLength", 0): errors.append(f"{where}: too short")
+        if "pattern" in spec and not re.fullmatch(spec["pattern"], value): errors.append(f"{where}: pattern mismatch")
+    if _is_num(value) and "minimum" in spec and value < spec["minimum"]: errors.append(f"{where}: below minimum")
+    if isinstance(value, list):
+        if len(value) < spec.get("minItems", 0): errors.append(f"{where}: too few items")
+        if "items" in spec:
+            for index, item in enumerate(value): errors.extend(_schema_errors(item, spec["items"], f"{where}[{index}]"))
+    if isinstance(value, dict):
+        for key in spec.get("required", []):
+            if key not in value: errors.append(f"{where}: missing {key}")
+        properties = spec.get("properties", {})
+        for key, child in properties.items():
+            if key in value: errors.extend(_schema_errors(value[key], child, f"{where}.{key}"))
+        if spec.get("additionalProperties") is False:
+            errors.extend(f"{where}: unknown property {key}" for key in value if key not in properties)
+    return errors
+
+def _schema_for(kind):
+    if kind not in KINDS:
+        raise ValueError(f"unknown kind: {kind}")
+    return read_json(ROOT / "spec" / "schemas" / (kind + ".v1.schema.json"))
+
+def _shape(kind, data, spec):
+    errors = []
+    for key in ("$schema", "$id", "title", "type", "required", "properties"):
+        if key not in spec: errors.append(f"{kind}: schema missing {key}")
+    if not isinstance(data, dict): errors.append(f"{kind}: document must be an object")
+    return errors
+
+def validate_document(kind, data, spec=None):
+    if kind not in KINDS:
+        return [f"unknown kind: {kind}"]
+    try:
+        spec = _schema_for(kind) if spec is None else spec
+    except Exception as exc:
+        return [f"{kind}: schema unreadable: {exc}"]
+    errors = _shape(kind, data, spec)
+    if not isinstance(data, dict): return errors
+    errors.extend(_schema_errors(data, spec))
+    if kind == "task-packet":
+        if not isinstance(data.get("task_id"), str) or not re.fullmatch(r"tsk_[a-z0-9]{8,64}", data["task_id"]): errors.append("task-packet: invalid task_id")
+        for field in ("capture_sha256", "artifact_digest"):
+            if not isinstance(data.get(field), str) or not re.fullmatch(r"[a-f0-9]{64}", data[field]): errors.append(f"task-packet: invalid {field}")
+        classification = data.get("classification")
+        if not isinstance(classification, dict) or classification.get("advisory_only") is not True: errors.append("task-packet: advisory_only must be true")
+    elif kind == "gates":
+        cost = data.get("max_daily_cost_usd")
+        if not _is_num(cost) or cost < 0: errors.append("gates: invalid cost")
+        if data.get("untrusted_input_airgap") is not True: errors.append("gates: airgap required")
+        if data.get("require_cross_family_verification") is True:
+            producer, verifier = data.get("producer_family"), data.get("verifier_family")
+            if not isinstance(producer, str) or not producer.strip(): errors.append("gates: invalid producer_family")
+            if not isinstance(verifier, str) or not verifier.strip(): errors.append("gates: invalid verifier_family")
+            if isinstance(producer, str) and isinstance(verifier, str) and producer.strip().lower() == verifier.strip().lower(): errors.append("gates: same-family review")
+    elif kind == "formula":
+        steps = data.get("steps")
+        if not isinstance(steps, list):
+            errors.append("formula: steps must be a list")
+            steps = []
+        if any(not isinstance(step, dict) for step in steps): errors.append("formula: every step must be an object")
+        steps = [step for step in steps if isinstance(step, dict)]
+        ids = [step.get("id") for step in steps]
+        if any(not isinstance(sid, str) for sid in ids): errors.append("formula: step ids must be strings")
+        valid_ids = [sid for sid in ids if isinstance(sid, str)]
+        if len(set(valid_ids)) != len(valid_ids): errors.append("formula: duplicate step id")
+        id_set = set(valid_ids)
+        graph = {}
+        for step in steps:
+            sid, deps = step.get("id"), step.get("depends_on", [])
+            if not isinstance(sid, str):
+                continue
+            if not isinstance(deps, list) or any(not isinstance(dep, str) for dep in deps):
+                errors.append("formula: depends_on must be a list of strings")
+                continue
+            graph[sid] = deps
+            if any(dep not in id_set for dep in deps): errors.append("formula: unknown dependency")
+        visiting, visited = set(), set()
+        def visit(node):
+            if node in visiting: return True
+            if node in visited or node not in graph: return False
+            visiting.add(node); cycle = any(visit(dep) for dep in graph[node]); visiting.remove(node); visited.add(node)
+            return cycle
+        if any(visit(node) for node in graph): errors.append("formula: cyclic DAG")
+        telemetry = data.get("run_telemetry")
+        if telemetry is not None:
+            if not isinstance(telemetry, dict):
+                errors.append("formula: run_telemetry must be an object")
+            else:
+                completed, total = telemetry.get("steps_completed"), telemetry.get("steps_total")
+                if not isinstance(completed, int) or isinstance(completed, bool) or not isinstance(total, int) or isinstance(total, bool): errors.append("formula: invalid progress")
+                elif completed > total: errors.append("formula: progress exceeds total")
+                for field in ("work_duration_s", "paid_cost_usd"):
+                    if not _is_num(telemetry.get(field)) or telemetry[field] < 0: errors.append(f"formula: invalid {field}")
+    elif kind == "memory":
+        if not isinstance(data.get("provenance_sha256"), str) or not re.fullmatch(r"[a-f0-9]{64}", data["provenance_sha256"]): errors.append("memory: invalid provenance")
+        for field in ("idempotency_key", "scope"):
+            if not isinstance(data.get(field), str) or not data[field].strip(): errors.append(f"memory: empty {field}")
+        if data.get("profile") not in ("lite", "full"): errors.append("memory: invalid profile")
+    elif kind == "radar":
+        if data.get("untrusted_data") is not True: errors.append("radar: untrusted_data must be true")
+        for field in ("score", "multiplier"):
+            if not _is_num(data.get(field)): errors.append(f"radar: invalid {field}")
+    elif kind == "projection":
+        if not isinstance(data.get("schema_version"), str) or data.get("schema_version") != "projection.v1": errors.append("projection: invalid schema_version")
+    return errors
+
+def _validate_formula_toml(path):
+    try:
+        import tomllib
+        with path.open("rb") as fh: data = tomllib.load(fh)
+        return validate_document("formula", data)
+    except Exception as exc:
+        return [f"formula TOML unreadable: {exc}"]
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(); parser.add_argument("--strict", action="store_true"); parser.add_argument("--json", action="store_true"); parser.add_argument("kind", nargs="?")
+    args = parser.parse_args(argv); errors = []
+    kinds = [args.kind] if args.kind else list(KINDS)
+    for kind in kinds:
+        if kind not in KINDS:
+            errors.append(f"unknown kind: {kind}"); continue
+        schema = ROOT / "spec/schemas" / (kind + ".v1.schema.json")
+        try:
+            spec = _schema_for(kind)
+            if not all(key in spec for key in ("$schema", "$id", "title", "type", "required", "properties")): errors.append(f"{schema}: malformed schema")
+            if args.strict and spec.get("$schema") != SCHEMA_URI: errors.append(f"{schema}: wrong $schema")
+        except Exception as exc:
+            errors.append(f"{schema}: {exc}"); continue
+        example = ROOT / "examples" / (kind + ".json")
+        try: errors.extend(f"{example}: {e}" for e in validate_document(kind, read_json(example), spec))
+        except Exception as exc: errors.append(f"{example}: {exc}")
+    if args.strict:
+        for formula in sorted((ROOT / "examples" / "formulas").glob("*.toml")):
+            errors.extend(f"{formula}: {e}" for e in _validate_formula_toml(formula))
+    if args.json: print(json.dumps({"ok": not errors, "errors": errors}))
+    else:
+        for error in errors: print(error, file=sys.stderr)
+        if not errors: print("conformance: all contracts and examples passed")
+    return 1 if errors else 0
+
+if __name__ == "__main__": sys.exit(main())

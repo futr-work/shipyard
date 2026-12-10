@@ -1,0 +1,1 @@
+{"signal_id":"sig-001","source_kind":"observation","observed_at":"2026-01-02T03:04:05Z","score":0.75,"multiplier":1.2,"severity":"notice","summary":"Reference signal","target_node_id":"node-root","suggested_formula":"formula-release","untrusted_data":true}

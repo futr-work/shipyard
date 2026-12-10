@@ -1,0 +1,1 @@
+{"untrusted_input_airgap":true,"require_cross_family_verification":true,"producer_family":"builder","verifier_family":"reviewer","reviewed_commit_sha":"dddddddddddddddddddddddddddddddddddddddd","human_gates":{"spend":true,"deploy":true,"external_send":true},"max_daily_cost_usd":10.0,"drydock":{"canary_passed":true,"atomic_cutover":false,"rollback_ready":true}}

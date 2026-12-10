@@ -1,0 +1,14 @@
+formula_id = "feature-review"
+version = "1"
+
+[[steps]]
+id = "capture"
+role = "sense"
+depends_on = []
+gate = "receipt"
+
+[[steps]]
+id = "review"
+role = "verify"
+depends_on = ["capture"]
+gate = "independent"

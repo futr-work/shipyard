@@ -1,0 +1,14 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://futr.work/ship-yard/spec/schemas/task-packet.v1.schema.json",
+  "title": "Ship Yard Task Packet v1",
+  "type": "object",
+  "required": ["task_id", "origin_door", "capture_sha256", "classification", "claim", "target_node_id", "artifact_digest"],
+  "properties": {
+    "task_id": {"type": "string", "pattern": "^tsk_[a-z0-9]{8,64}$"}, "origin_door": {"type": "string", "minLength": 1},
+    "capture_sha256": {"type": "string", "pattern": "^[a-f0-9]{64}$"},
+    "classification": {"type": "object", "required": ["label", "decision", "advisory_only"], "properties": {"label": {"type": "string"}, "decision": {"type": "string"}, "advisory_only": {"type": "boolean", "const": true}}, "additionalProperties": false},
+    "claim": {"type": "object", "required": ["owner", "surface", "claimed_at"], "properties": {"owner": {"type": "string"}, "surface": {"type": "string"}, "claimed_at": {"type": "string", "format": "date-time"}}, "additionalProperties": false},
+    "target_node_id": {"type": "string", "minLength": 1}, "artifact_digest": {"type": "string", "pattern": "^[a-f0-9]{64}$"}
+  }, "additionalProperties": false
+}

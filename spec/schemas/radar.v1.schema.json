@@ -1,0 +1,14 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://futr.work/ship-yard/spec/schemas/radar.v1.schema.json",
+  "title": "Ship Yard Radar v1",
+  "type": "object",
+  "required": ["signal_id", "source_kind", "observed_at", "score", "multiplier", "severity", "summary", "target_node_id", "suggested_formula", "untrusted_data"],
+  "properties": {
+    "signal_id": {"type": "string", "minLength": 1}, "source_kind": {"type": "string", "minLength": 1},
+    "observed_at": {"type": "string", "format": "date-time"}, "score": {"type": "number"}, "multiplier": {"type": "number"},
+    "severity": {"enum": ["info", "notice", "warning", "critical"]}, "summary": {"type": "string", "minLength": 1},
+    "target_node_id": {"type": "string", "minLength": 1}, "suggested_formula": {"type": "string", "minLength": 1},
+    "untrusted_data": {"type": "boolean", "const": true}
+  }, "additionalProperties": false
+}

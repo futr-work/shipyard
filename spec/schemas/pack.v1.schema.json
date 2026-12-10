@@ -1,0 +1,18 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://futr.work/ship-yard/spec/schemas/pack.v1.schema.json",
+  "title": "Ship Yard Pack v1",
+  "type": "object",
+  "required": ["id", "version", "node_kind", "required_capabilities", "domain_assets", "formulas", "runtime_profile"],
+  "properties": {
+    "id": {"type": "string", "minLength": 1}, "version": {"type": "string", "minLength": 1},
+    "node_kind": {"enum": ["meta_shipyard", "domain_shipyard", "ship"]},
+    "required_capabilities": {"type": "array", "items": {"type": "string"}},
+    "domain_assets": {"type": "object", "required": ["brand_kits", "styles", "templates", "accounts"], "properties": {
+      "brand_kits": {"type": "array", "items": {"type": "object"}}, "styles": {"type": "array", "items": {"type": "object"}},
+      "templates": {"type": "array", "items": {"type": "object"}}, "accounts": {"type": "array", "items": {"type": "object"}}
+    }, "additionalProperties": false},
+    "formulas": {"type": "array", "items": {"type": "string"}},
+    "runtime_profile": {"type": "object", "additionalProperties": true}
+  }, "additionalProperties": false
+}
