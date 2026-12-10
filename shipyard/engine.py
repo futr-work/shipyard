@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import json
 import os
+import shlex
 import sqlite3
 import subprocess
+import time
 import uuid
 from pathlib import Path
 from typing import Any
@@ -23,6 +25,7 @@ from .gates import (
     run_wip_check,
     zone_scope_ok,
 )
+from .adapters import format_command
 from .logbook import Logbook
 from .packet import load_packet, normalize_task_id, validate_material_readiness
 from .projection import write_projection
@@ -69,6 +72,8 @@ def _receipt(
     producer_family: str,
     verifier_family: str,
     reason: str = "",
+    duration: float = 0.0,
+    forced_overrides: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """Build the three schema-shaped documents carried by every receipt."""
     return {
@@ -88,7 +93,7 @@ def _receipt(
                     "id": "build",
                     "role": "builder",
                     "depends_on": [],
-                    "requires_different_family_from": verifier_family,
+                    "requires_different_family_from": None,
                     "gate": "material",
                 },
                 {
@@ -110,11 +115,12 @@ def _receipt(
                     "verify": "done" if status == "accepted" else "pending",
                 },
                 "handoff_target": "dock",
-                "work_duration_s": 0.0,
+                "work_duration_s": duration,
                 "paid_cost_usd": cost,
                 "notes_count": 0,
             },
         },
+        **({"forced_overrides": forced_overrides} if forced_overrides else {}),
         "gates": {
             "untrusted_input_airgap": True,
             "require_cross_family_verification": True,
@@ -142,7 +148,9 @@ def _run_pre_outfit(
     environment = os.environ.copy()
     environment["SY_ROUND"] = str(round_number)
     for command in packet["pre_outfit"]:
-        argv = ["/bin/sh", "-c", command] if isinstance(command, str) else command
+        argv = shlex.split(command) if isinstance(command, str) else command
+        if not argv:
+            raise RunError("pre_outfit command must not be empty")
         result = subprocess.run(
             argv,
             cwd=worktree,
@@ -157,12 +165,16 @@ def _run_pre_outfit(
     return ""
 
 
-def _run_dock(command: list[str], worktree: Path, label: str) -> str:
+def _run_dock(command: list[str], worktree: Path, label: str, values: dict[str, Any]) -> str:
     if not command:
         raise RunError(f"dock {label} command is not configured")
+    environment = os.environ.copy()
+    for key, value in values.items():
+        environment[f"SY_{key.upper()}"] = str(value)
     result = subprocess.run(
-        command,
+        format_command(command, values),
         cwd=worktree,
+        env=environment,
         shell=False,
         capture_output=True,
         text=True,
@@ -170,6 +182,9 @@ def _run_dock(command: list[str], worktree: Path, label: str) -> str:
     )
     if result.returncode:
         raise RunError(f"dock {label} failed: {result.stderr.strip()}")
+    for line in result.stdout.splitlines():
+        if line.startswith("PR_URL:"):
+            return line.split(":", 1)[1].strip()
     return result.stdout.strip().splitlines()[-1] if result.stdout.strip() else ""
 
 
@@ -181,13 +196,15 @@ def run_formula(
     force: bool = False,
     force_reason: str = "",
     keep_worktree: bool = False,
+    config_allow_default: bool = True,
 ) -> dict[str, Any]:
     """Execute a bounded builder/verifier voyage and optional dock."""
     if dock not in {"local", "pr", "merge"}:
         raise RunError("dock must be local, pr, or merge")
     root = Path.cwd()
     packet_file = Path(packet_path)
-    config = load_config(config_path)
+    started = time.monotonic()
+    config = load_config(config_path, allow_default=config_allow_default)
     packet, digest = load_packet(packet_file)
     normalize_task_id(packet)
     packet.setdefault("base_branch", config["yard"]["base_branch"])
@@ -197,36 +214,53 @@ def run_formula(
 
     builder = config["adapters"]["builder"]
     verifier = config["adapters"]["verifier"]
+    if not builder["command"]:
+        raise RunError("adapters.builder.command is empty")
+    if not verifier["command"]:
+        raise RunError("adapters.verifier.command is empty")
     producer_family = builder["family"].strip()
     verifier_family = verifier["family"].strip()
     if producer_family.lower() == verifier_family.lower():
         raise RunError("cross_family: builder and verifier families must differ")
+    if dock in {"pr", "merge"} and not config["dock"]["pr_command"]:
+        raise RunError("dock pr command is not configured")
+    if dock == "merge" and not config["dock"]["merge_command"]:
+        raise RunError("dock merge command is not configured")
 
     logbook = Logbook(root / ".shipyard")
     run_id = "run_" + uuid.uuid4().hex[:16]
     run_dir = root / ".shipyard" / "runs" / run_id
     worktree = root / ".shipyard" / "worktrees" / run_id
     forced = False
+    forced_overrides: list[dict[str, Any]] = []
     try:
-        wip = logbook.active_count() + run_wip_check(
-            config["gates"]["wip_check_command"]
-        )
-        if wip >= config["gates"]["max_wip"]:
-            if not (force and force_reason.strip()):
-                raise RunError("wip_cap: active work exceeds configured maximum")
-            forced = True
-
-        logbook.create_run(run_id, packet["task_id"], str(packet_file), packet["branch"])
+        external_wip = run_wip_check(config["gates"]["wip_check_command"])
+        try:
+            wip = logbook.reserve_run(
+                run_id, packet["task_id"], str(packet_file), packet["branch"],
+                external_wip, config["gates"]["max_wip"], force and bool(force_reason.strip()),
+            )
+        except ValueError as exc:
+            raise RunError(str(exc)) from exc
+        forced = wip >= config["gates"]["max_wip"]
+        if forced:
+            forced_overrides = [{"reason": force_reason.strip(), "wip_count": wip}]
         if forced:
             logbook.add_forced_override(run_id, force_reason.strip(), wip)
         write_projection(root / ".shipyard", run_id, "running")
         if dry_run:
-            logbook.update_run(run_id, "dry_run")
+            receipt = _receipt(run_id, packet, "dry_run", "0" * 40, "0" * 40, 0.0,
+                               producer_family, verifier_family,
+                               duration=round(max(0.0, time.monotonic() - started), 3),
+                               forced_overrides=forced_overrides)
+            logbook.update_run(run_id, "dry_run", receipt)
             return {
                 "run_id": run_id,
                 "status": "dry_run",
                 "wip_count": wip,
                 "forced": forced,
+                "forced_overrides": forced_overrides,
+                "formula": receipt["formula"],
             }
 
         run_dir.mkdir(parents=True, exist_ok=True)
@@ -243,6 +277,7 @@ def run_formula(
         git(root, "worktree", "add", "-b", packet["branch"], str(worktree), packet["base_branch"])
         base_sha = git(worktree, "rev-parse", "HEAD").stdout.strip()
         feedback = ""
+        previous_head: str | None = None
         final_receipt: dict[str, Any] | None = None
 
         for round_number in range(config["gates"]["max_revise"] + 1):
@@ -269,6 +304,11 @@ def run_formula(
             head = git(worktree, "rev-parse", "HEAD").stdout.strip()
             if head == base_sha:
                 raise RunError("builder did not advance HEAD")
+            if git(worktree, "merge-base", "--is-ancestor", base_sha, head, check=False).returncode != 0:
+                raise RunError("head is not descended from base")
+            if round_number > 0 and head == previous_head:
+                raise RunError("builder did not advance HEAD on revision")
+            previous_head = head
             builder_output = built.stdout + "\n" + built.stderr
             marker = parse_builder_commit(builder_output)
             if has_marker(builder_output, "BUILDER_COMMIT") and (
@@ -283,11 +323,12 @@ def run_formula(
                     continue
                 break
 
+            changed = git(worktree, "diff", "--name-only", f"{base_sha}..{head}").stdout.splitlines()
             diff = git(worktree, "diff", f"{base_sha}..{head}").stdout
             diff_file = run_dir / f"diff-{round_number}.patch"
             diff_file.write_text(diff, encoding="utf-8")
             if config["gates"]["enforce_zone_scope"] and not zone_scope_ok(
-                diff, config["gates"]["zone_paths"]
+                changed, packet["target_files"], False
             ):
                 feedback = "ZONE SCOPE FAILED"
                 continue
@@ -322,8 +363,6 @@ def run_formula(
                 continue
             if verdict != "ACCEPT":
                 raise RunError("operator_verdict missing or invalid")
-            if not has_paid_cost_marker(verifier_output):
-                raise RunError("paid_cost_usd missing or invalid")
             cost = parse_paid_cost(verifier_output)
             if cost is None:
                 raise RunError("paid_cost_usd missing or invalid")
@@ -337,6 +376,8 @@ def run_formula(
                 cost,
                 producer_family,
                 verifier_family,
+                duration=round(max(0.0, time.monotonic() - started), 3),
+                forced_overrides=forced_overrides,
             )
             break
 
@@ -352,6 +393,8 @@ def run_formula(
                 producer_family,
                 verifier_family,
                 "scrap_and_rebrief",
+                duration=round(max(0.0, time.monotonic() - started), 3),
+                forced_overrides=forced_overrides,
             )
             logbook.commit_memory(
                 packet["packet_id"],
@@ -360,27 +403,30 @@ def run_formula(
                 "Bounded revision rounds were exhausted; rebrief the order.",
             )
 
-        if forced:
-            final_receipt["forced_overrides"] = [
-                {"reason": force_reason.strip(), "wip_count": wip}
-            ]
-
         if final_receipt["status"] == "accepted" and dock in {"pr", "merge"}:
             _check_digest(packet_file, digest)
+            if git(worktree, "status", "--porcelain").stdout.strip():
+                raise RunError("unclean_worktree: before dock")
             current_head = git(worktree, "rev-parse", "HEAD").stdout.strip()
             if current_head != final_receipt["head_sha"]:
                 raise RunError("reviewed_commit mismatch before dock")
             if dock == "merge":
-                pr_url = _run_dock(config["dock"]["pr_command"], worktree, "pr")
+                dock_values = {"branch": packet["branch"], "base_branch": packet["base_branch"], "base_sha": final_receipt["base_sha"], "head_sha": final_receipt["head_sha"], "title": packet.get("title", packet["objective"]), "body_file": str(run_dir / "body.md"), "pr_url": "", "run_id": run_id, "packet_id": packet["packet_id"]}
+                (run_dir / "body.md").write_text(packet["objective"] + "\n", encoding="utf-8")
+                pr_url = _run_dock(config["dock"]["pr_command"], worktree, "pr", dock_values)
                 final_receipt["pr_url"] = pr_url
                 _check_digest(packet_file, digest)
+                if git(worktree, "status", "--porcelain").stdout.strip():
+                    raise RunError("unclean_worktree: before merge dock")
                 merged_head = git(worktree, "rev-parse", "HEAD").stdout.strip()
                 if merged_head != final_receipt["head_sha"]:
                     raise RunError("reviewed_commit mismatch before merge")
-                _run_dock(config["dock"]["merge_command"], worktree, "merge")
+                dock_values["pr_url"] = pr_url
+                _run_dock(config["dock"]["merge_command"], worktree, "merge", dock_values)
             else:
+                (run_dir / "body.md").write_text(packet["objective"] + "\n", encoding="utf-8")
                 final_receipt["pr_url"] = _run_dock(
-                    config["dock"]["pr_command"], worktree, "pr"
+                    config["dock"]["pr_command"], worktree, "pr", {"branch": packet["branch"], "base_branch": packet["base_branch"], "base_sha": final_receipt["base_sha"], "head_sha": final_receipt["head_sha"], "title": packet.get("title", packet["objective"]), "body_file": str(run_dir / "body.md"), "pr_url": "", "run_id": run_id, "packet_id": packet["packet_id"]}
                 )
 
         final_receipt["memory_record"] = logbook.commit_memory(
@@ -394,23 +440,26 @@ def run_formula(
             json.dumps(final_receipt, indent=2) + "\n", encoding="utf-8"
         )
         logbook.update_run(run_id, final_receipt["status"], final_receipt)
-        write_projection(root / ".shipyard", run_id, final_receipt["status"])
+        write_projection(root / ".shipyard", run_id, final_receipt["status"], "complete", 0 if final_receipt["status"] == "accepted" else 1)
         return final_receipt
     except Exception as exc:
         if logbook.db:
             try:
                 run_dir.mkdir(parents=True, exist_ok=True)
-                failure = {
-                    "run_id": run_id,
-                    "status": "failed",
-                    "reason": str(exc),
-                    "task_id": packet.get("task_id", ""),
-                }
+                failure = _receipt(
+                    run_id, packet, "failed",
+                    git(worktree, "rev-parse", "HEAD", check=False).stdout.strip() or "0" * 40
+                    if worktree.exists() else "0" * 40,
+                    locals().get("base_sha", "0" * 40), 0.0,
+                    producer_family, verifier_family, str(exc),
+                    round(max(0.0, time.monotonic() - started), 3), forced_overrides,
+                )
+                failure["reason"] = str(exc)
                 (run_dir / "receipt.json").write_text(
                     json.dumps(failure, indent=2) + "\n", encoding="utf-8"
                 )
                 logbook.update_run(run_id, "failed", failure)
-                write_projection(root / ".shipyard", run_id, "failed", "partial")
+                write_projection(root / ".shipyard", run_id, "failed", "partial", 1)
             except sqlite3.Error:
                 pass
         raise

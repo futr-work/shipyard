@@ -99,12 +99,17 @@ def validate_config(config: dict[str, Any]) -> dict[str, Any]:
     return config
 
 
-def load_config(path: str | Path = "shipyard.toml") -> dict[str, Any]:
+def load_config(path: str | Path = "shipyard.toml", *, allow_default: bool = True) -> dict[str, Any]:
     """Load a TOML configuration using a no-follow, regular-file reader."""
     target = Path(path)
-    if not target.exists():
+    try:
+        raw = _read_regular(target)
+    except FileNotFoundError:
+        if not allow_default or target.is_symlink():
+            raise ValueError(f"configuration not found: {target}") from None
         return validate_config(copy.deepcopy(DEFAULT_CONFIG))
-    raw = _read_regular(target)
+    except OSError as exc:
+        raise ValueError(f"unable to read configuration: {exc}") from exc
     if len(raw) > 2 * 1024 * 1024:
         raise ValueError("configuration exceeds size limit")
     try:

@@ -54,8 +54,34 @@ class Logbook:
         self.db.execute("INSERT INTO runs VALUES (?, ?, ?, ?, ?, ?, ?, ?)", (run_id, task_id, packet_path, branch, "running", timestamp, timestamp, None))
         self.db.commit()
 
+    def reserve_run(
+        self, run_id: str, task_id: str, packet_path: str, branch: str,
+        external_wip: int, max_wip: int, force: bool,
+    ) -> int:
+        """Atomically count active runs and reserve a new running row."""
+        timestamp = now()
+        self.db.execute("BEGIN IMMEDIATE")
+        try:
+            active = int(self.db.execute(
+                "SELECT COUNT(*) FROM runs WHERE status IN ('running', 'verifying', 'awaiting_dock')"
+            ).fetchone()[0])
+            wip = active + external_wip
+            if wip >= max_wip and not force:
+                self.db.rollback()
+                raise ValueError("wip_cap: active work exceeds configured maximum")
+            self.db.execute("INSERT INTO runs VALUES (?, ?, ?, ?, ?, ?, ?, ?)", (run_id, task_id, packet_path, branch, "running", timestamp, timestamp, None))
+            self.db.commit()
+            return wip
+        except Exception:
+            if self.db.in_transaction:
+                self.db.rollback()
+            raise
+
     def update_run(self, run_id: str, status: str, receipt: dict[str, Any] | None = None) -> None:
-        self.db.execute("UPDATE runs SET status=?, updated_at=?, receipt_json=? WHERE run_id=?", (status, now(), json.dumps(receipt) if receipt else None, run_id))
+        if receipt is None:
+            self.db.execute("UPDATE runs SET status=?, updated_at=? WHERE run_id=?", (status, now(), run_id))
+        else:
+            self.db.execute("UPDATE runs SET status=?, updated_at=?, receipt_json=? WHERE run_id=?", (status, now(), json.dumps(receipt), run_id))
         self.db.commit()
 
     def add_forced_override(self, run_id: str, reason: str, wip_count: int) -> None:
@@ -130,7 +156,10 @@ class Logbook:
 
     def search(self, query: str, scope: str | None = None, limit: int = 10) -> list[dict[str, Any]]:
         try:
-            rows = self.db.execute("SELECT m.* FROM memory_fts f JOIN memory_records m ON m.record_id=f.record_id WHERE memory_fts MATCH ? ORDER BY m.created_at DESC LIMIT ?", (query, max(0, limit))).fetchall()
+            if scope:
+                rows = self.db.execute("SELECT m.* FROM memory_fts f JOIN memory_records m ON m.record_id=f.record_id WHERE memory_fts MATCH ? AND m.scope=? ORDER BY m.created_at DESC LIMIT ?", (query, scope, max(0, limit))).fetchall()
+            else:
+                rows = self.db.execute("SELECT m.* FROM memory_fts f JOIN memory_records m ON m.record_id=f.record_id WHERE memory_fts MATCH ? ORDER BY m.created_at DESC LIMIT ?", (query, max(0, limit))).fetchall()
         except sqlite3.OperationalError:
             pattern = f"%{query}%"
             if scope:

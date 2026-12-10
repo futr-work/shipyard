@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import contextlib
 import os
 import sqlite3
 import subprocess
@@ -146,6 +147,8 @@ print('BUILDER_COMMIT: ' + subprocess.check_output(
             reviewed = "subprocess.check_output(['git', 'rev-parse', 'HEAD'], text=True).strip()"
         if verdict_mode == "revise_forever":
             verdict_line = "verdict = 'REVISE'"
+        elif verdict_mode == "accept":
+            verdict_line = "verdict = 'ACCEPT'"
         else:
             verdict_line = "verdict = 'REVISE' if os.environ.get('SY_ROUND') == '0' else 'ACCEPT'"
         reviewed_line = f"reviewed = '{reviewed}'" if stale else f"reviewed = {reviewed}"
@@ -170,6 +173,30 @@ import subprocess
         self.assertTrue((self.root / "shipyard.toml").exists())
         self.assertTrue((self.root / ".shipyard/logbook.db").exists())
         self.assertNotEqual(self.run_sy("init").returncode, 0)
+
+    def test_direct_bin_execution_without_pythonpath(self) -> None:
+        env = os.environ.copy()
+        env.pop("PYTHONPATH", None)
+        result = subprocess.run(
+            [str(ROOT / "bin/sy"), "init"], cwd=self.root, env=env,
+            text=True, capture_output=True,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_marker_parsing_fails_closed_and_cost_is_optional(self) -> None:
+        from shipyard.gates import parse_operator_verdict, parse_paid_cost
+
+        self.assertIsNone(parse_operator_verdict("OPERATOR_VERDICT: ACCEPT\nOPERATOR_VERDICT: REVISE\n"))
+        self.assertEqual(parse_paid_cost("REVIEWED_COMMIT: " + "a" * 40), 0.0)
+        self.assertIsNone(parse_paid_cost("PAID_COST_USD:\n"))
+        self.assertIsNone(parse_paid_cost("PAID_COST_USD: NaN\n"))
+
+    def test_literal_command_formatting_and_deleted_zone_path(self) -> None:
+        from shipyard.adapters import format_command
+        from shipyard.gates import zone_scope_ok
+
+        self.assertEqual(format_command(["{title}", "{title.__class__}", "{{literal}}"], {"title": "x"}), ["x", "{title.__class__}", "{{literal}}"])
+        self.assertFalse(zone_scope_ok(["deleted.txt"], ["README.md"], False))
 
     def test_material_readiness_rejections(self) -> None:
         cases = [
@@ -255,9 +282,10 @@ import subprocess
         receipt = json.loads(result.stdout)
         self.assertEqual(receipt["status"], "scrapped")
         self.assertFalse(any((self.root / ".shipyard/worktrees").iterdir()))
-        rows = sqlite3.connect(self.root / ".shipyard/logbook.db").execute(
-            "SELECT kind, content FROM memory_records WHERE kind = 'lesson'"
-        ).fetchall()
+        with contextlib.closing(sqlite3.connect(self.root / ".shipyard/logbook.db")) as connection:
+            rows = connection.execute(
+                "SELECT kind, content FROM memory_records WHERE kind = 'lesson'"
+            ).fetchall()
         self.assertEqual(len(rows), 1)
         self.assertIn("bounded revision", rows[0][1].lower())
 
@@ -268,6 +296,7 @@ import subprocess
         self.assertEqual(result.returncode, 0, result.stderr)
         receipt = json.loads(result.stdout)
         self.assertEqual(receipt["status"], "accepted")
+        self.assertGreater(receipt["formula"]["run_telemetry"]["work_duration_s"], 0)
         self.assertTrue(self.git("show-ref", "--verify", "refs/heads/task/sample"))
         self.assertFalse(any((self.root / ".shipyard/worktrees").iterdir()))
         receipt_path = self.root / ".shipyard/runs" / receipt["run_id"] / "receipt.json"

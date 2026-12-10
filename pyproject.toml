@@ -1,5 +1,5 @@
 [build-system]
-requires = []
+requires = ["setuptools"]
 build-backend = "setuptools.build_meta:__legacy__"
 
 [project]
@@ -11,3 +11,6 @@ dependencies = []
 
 [project.scripts]
 sy = "shipyard.cli:main"
+
+[tool.setuptools.packages.find]
+include = ["shipyard*"]

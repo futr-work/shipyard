@@ -15,15 +15,23 @@ def finite_non_negative(value: Any) -> bool:
     return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value) and value >= 0
 
 
+def _marker_values(text: str, marker: str) -> list[str]:
+    return [match.group(1).strip() for match in re.finditer(
+        r"(?m)^\s*" + re.escape(marker) + r"\s*:\s*(.*?)\s*$", text
+    )]
+
+
 def parse_marker(text: str, marker: str) -> str | None:
-    """Extract a single-line marker value."""
-    match = re.search(r"(?m)^\s*" + re.escape(marker) + r"\s*:\s*(\S+)\s*$", text)
-    return match.group(1) if match else None
+    """Return one unambiguous marker value, failing closed on conflicts."""
+    values = _marker_values(text, marker)
+    if not values or any(not value for value in values) or len(set(values)) != 1:
+        return None
+    return values[0]
 
 
 def has_marker(text: str, marker: str) -> bool:
     """Return whether output contains a marker, including malformed values."""
-    return re.search(r"(?m)^\s*" + re.escape(marker) + r"\s*:", text) is not None
+    return bool(re.search(r"(?m)^\s*" + re.escape(marker) + r"\s*:", text))
 
 
 def parse_builder_commit(text: str) -> str | None:
@@ -42,7 +50,7 @@ def parse_reviewed_commit(text: str) -> str | None:
 def parse_paid_cost(text: str) -> float | None:
     value = parse_marker(text, "PAID_COST_USD")
     if value is None:
-        return None
+        return 0.0 if not has_marker(text, "PAID_COST_USD") else None
     try:
         number = float(value)
     except ValueError:
@@ -52,7 +60,7 @@ def parse_paid_cost(text: str) -> float | None:
 
 def has_paid_cost_marker(text: str) -> bool:
     """Return whether verifier output supplied a paid-cost marker."""
-    return parse_marker(text, "PAID_COST_USD") is not None
+    return has_marker(text, "PAID_COST_USD")
 
 
 def exact_commit(value: str | None) -> bool:
@@ -73,12 +81,10 @@ def run_wip_check(command: list[str]) -> int:
         raise ValueError("wip_check_command failed or returned a non-integer") from None
 
 
-def zone_scope_ok(diff_text: str, allowed: list[str]) -> bool:
-    """Check that changed paths are inside configured zone prefixes."""
-    if not allowed:
+def zone_scope_ok(changed_files: list[str], target_files: list[str], allow_extra_files: bool = False) -> bool:
+    """Check git name-status paths against packet targets, including deletions."""
+    if not changed_files or not target_files:
         return False
-    paths = []
-    for line in diff_text.splitlines():
-        if line.startswith("+++ b/"):
-            paths.append(line[6:])
-    return bool(paths) and all(any(path == zone or path.startswith(zone.rstrip("/") + "/") for zone in allowed) for path in paths)
+    if allow_extra_files:
+        return True
+    return all(path in target_files for path in changed_files)
