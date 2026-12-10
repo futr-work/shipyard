@@ -1,0 +1,12 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://futr.work/ship-yard/spec/schemas/gates.v1.schema.json",
+  "title": "Ship Yard Gates v1",
+  "type": "object",
+  "required": ["untrusted_input_airgap", "require_cross_family_verification", "producer_family", "verifier_family", "reviewed_commit_sha", "human_gates", "max_daily_cost_usd", "drydock"],
+  "properties": {
+    "untrusted_input_airgap": {"type": "boolean"}, "require_cross_family_verification": {"type": "boolean"}, "producer_family": {"type": ["string", "null"]}, "verifier_family": {"type": ["string", "null"]}, "reviewed_commit_sha": {"type": "string", "pattern": "^[a-f0-9]{40}$"},
+    "human_gates": {"type": "object", "required": ["spend", "deploy", "external_send"], "properties": {"spend": {"type": "boolean"}, "deploy": {"type": "boolean"}, "external_send": {"type": "boolean"}}, "additionalProperties": false},
+    "max_daily_cost_usd": {"type": "number", "minimum": 0}, "drydock": {"type": "object", "required": ["canary_passed", "atomic_cutover", "rollback_ready"], "properties": {"canary_passed": {"type": "boolean"}, "atomic_cutover": {"type": "boolean"}, "rollback_ready": {"type": "boolean"}}, "additionalProperties": false}
+  }, "additionalProperties": false
+}

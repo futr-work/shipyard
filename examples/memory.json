@@ -1,0 +1,1 @@
+{"record_id":"mem-001","idempotency_key":"lesson-001","profile":"lite","scope":"reference","kind":"lesson","provenance_sha256":"cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc","created_at":"2026-01-02T03:04:05Z","ttl_seconds":3600,"content":{"text":"Keep receipts durable."},"privacy_fence":"shared_anonymized"}

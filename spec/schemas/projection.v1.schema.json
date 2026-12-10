@@ -1,0 +1,10 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://futr.work/ship-yard/spec/schemas/projection.v1.schema.json",
+  "title": "Ship Yard Projection v1",
+  "type": "object",
+  "required": ["schema_version", "observed_at", "spaces", "entities", "conduits", "pulses", "coverage"],
+  "properties": {
+    "schema_version": {"type": "string"}, "observed_at": {"type": "string", "format": "date-time"}, "spaces": {"type": "array", "items": {"type": "object"}}, "entities": {"type": "array", "items": {"type": "object"}}, "conduits": {"type": "array", "items": {"type": "object"}}, "pulses": {"type": "array", "items": {"type": "object"}}, "coverage": {"type": "object", "required": ["status", "record_count", "error_count", "gaps"], "properties": {"status": {"enum": ["complete", "partial", "unavailable"]}, "record_count": {"type": "integer", "minimum": 0}, "error_count": {"type": "integer", "minimum": 0}, "gaps": {"type": "array", "items": {"type": "string"}}}, "additionalProperties": false}
+  }, "additionalProperties": false
+}
