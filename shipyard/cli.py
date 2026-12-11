@@ -21,16 +21,16 @@ def parser() -> argparse.ArgumentParser:
     root = argparse.ArgumentParser(prog="sy")
     sub = root.add_subparsers(dest="command", required=True)
     init = sub.add_parser("init")
-    init.add_argument("--config")
+    init.add_argument("--config", default=None)
     init.add_argument("--force", action="store_true")
     check = sub.add_parser("check")
     check.add_argument("--packet", required=True)
-    check.add_argument("--config")
+    check.add_argument("--config", default=None)
     check.add_argument("--json", action="store_true")
     for name in ("sling", "run"):
         command = sub.add_parser(name)
         command.add_argument("--packet", required=True)
-        command.add_argument("--config")
+        command.add_argument("--config", default=None)
         command.add_argument("--dock", choices=("local", "pr", "merge"), default="pr")
         command.add_argument("--dry-run", action="store_true")
         command.add_argument("--force", action="store_true")
@@ -38,7 +38,7 @@ def parser() -> argparse.ArgumentParser:
         command.add_argument("--keep-worktree", action="store_true")
         command.add_argument("--json", action="store_true")
     status = sub.add_parser("status")
-    status.add_argument("--config")
+    status.add_argument("--config", default=None)
     status.add_argument("--json", action="store_true")
     status.add_argument("--limit", type=int, default=10)
     radar = sub.add_parser("radar")
@@ -46,7 +46,7 @@ def parser() -> argparse.ArgumentParser:
     scan = radar_sub.add_parser("scan")
     scan.add_argument("--feed", required=True)
     scan.add_argument("--inventory", required=True)
-    scan.add_argument("--config")
+    scan.add_argument("--config", default=None)
     scan.add_argument("--emit-orders-dir")
     scan.add_argument("--allow-remote", action="store_true")
     scan.add_argument("--json", action="store_true")
@@ -71,9 +71,11 @@ def parser() -> argparse.ArgumentParser:
 
 def main(argv: list[str] | None = None) -> int:
     args = parser().parse_args(argv)
-    config_path = getattr(args, "config", None) or "shipyard.toml"
-    config_explicit = any(a == "--config" or a.startswith("--config=") for a in (argv if argv is not None else sys.argv[1:]))
+    config_explicit = getattr(args, "config", None) is not None
+    config_path = args.config if config_explicit else "shipyard.toml"
     try:
+        if config_explicit and not str(args.config).strip():
+            raise ValueError("config path must not be empty")
         if args.command == "init":
             target = Path(config_path)
             if target.exists() and not args.force:
@@ -110,6 +112,8 @@ def main(argv: list[str] | None = None) -> int:
             return 0 if result["ok"] else 1
         if args.command == "radar":
             from .radar import scan as radar_scan
+            from .config import load_config
+            load_config(config_path, allow_default=not config_explicit)
             result = radar_scan(args.feed, args.inventory, allow_remote=args.allow_remote, orders_dir=args.emit_orders_dir)
             output(result, args.json)
             return 0

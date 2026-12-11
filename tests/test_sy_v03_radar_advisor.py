@@ -7,6 +7,7 @@ import os
 import subprocess
 import sys
 import tempfile
+import tomllib
 import unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -17,6 +18,7 @@ sys.path.insert(0, str(ROOT))
 from conformance import run_conformance
 from shipyard.adapters import format_command
 from shipyard.radar import load_feed, load_inventory, scan
+from shipyard.packet import validate_material_readiness
 
 
 class _FeedHandler(BaseHTTPRequestHandler):
@@ -100,6 +102,49 @@ class RadarV03Tests(unittest.TestCase):
                 _FeedHandler.redirect = False
                 server.shutdown()
 
+    def test_hostile_signal_is_contained_and_toml_safe(self) -> None:
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            (root / "feed.json").write_text(json.dumps({"items": [{"signal_id": '../../bad\"\\nbranch = \"evil', "packages": ["x"], "summary": 'quote " and slash \\'}]}))
+            (root / "inventory.json").write_text(json.dumps({"nodes": [{"node_id": "/tmp/pwn", "tier": 2, "packages": [{"name": "x", "version": "1"}]}]}))
+            emit = root / "emit"
+            scan(root / "feed.json", root / "inventory.json", orders_dir=emit, shipyard_root=root / ".shipyard")
+            files = list(emit.iterdir())
+            self.assertEqual(len(files), 1)
+            self.assertTrue(files[0].resolve().is_relative_to(emit.resolve()))
+            parsed = tomllib.loads(files[0].read_text())
+            self.assertEqual(validate_material_readiness(parsed), [])
+            self.assertNotIn("evil", parsed["packet_id"])
+
+    def test_inventory_strict_types_and_rss_description(self) -> None:
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            bad = root / "bad.json"
+            bad.write_text(json.dumps({"nodes": [{"node_id": "n", "tier": True, "packages": []}]}))
+            with self.assertRaises(ValueError):
+                load_inventory(bad)
+            bad.write_text(json.dumps({"nodes": [{"node_id": " ", "tier": 1, "packages": [], "pre_outfit": "echo"}]}))
+            with self.assertRaises(ValueError):
+                load_inventory(bad)
+            feed = root / "feed.xml"
+            feed.write_text('<rss><channel><item><id>r</id><description>retained</description><package>x</package></item></channel></rss>')
+            self.assertEqual(load_feed(feed)[0]["summary"], "retained")
+
+    def test_radar_scan_config_empty_and_projection_rebuild(self) -> None:
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            (root / "feed.json").write_text(json.dumps([{"id": "x", "packages": ["p"]}]))
+            (root / "inventory.json").write_text(json.dumps({"nodes": [{"node_id": "n", "tier": 1, "packages": [{"name": "p", "version": "1"}]}]}))
+            projection = root / ".shipyard/projections/latest.json"
+            projection.parent.mkdir(parents=True)
+            projection.write_text(json.dumps({"entities": "bad", "pulses": [], "coverage": []}))
+            scan(root / "feed.json", root / "inventory.json", shipyard_root=root / ".shipyard")
+            rebuilt = json.loads(projection.read_text())
+            self.assertIsInstance(rebuilt["entities"], list)
+            result = subprocess.run([sys.executable, "-m", "shipyard.cli", "radar", "scan", "--feed", str(root / "feed.json"), "--inventory", str(root / "inventory.json"), "--config="], cwd=ROOT, capture_output=True, text=True, env={**os.environ, "PYTHONPATH": str(ROOT)})
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("config path must not be empty", result.stderr)
+
     def test_inventory_symlink_and_single_pass_formatting(self) -> None:
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
@@ -127,6 +172,8 @@ class RadarV03Tests(unittest.TestCase):
             builder.write_text("""import os
 import subprocess
 from pathlib import Path
+if os.environ['SY_ROUND'] == '1':
+    assert 'ADVISOR GUIDANCE:' in Path(os.environ['SY_PROMPT_FILE']).read_text()
 Path('README.md').write_text('fixed\\n' if os.environ['SY_ROUND'] != '0' else 'first\\n')
 subprocess.run(['git', 'add', 'README.md'], check=True)
 subprocess.run(['git', '-c', 'user.name=Builder', '-c', 'user.email=builder@example.invalid', 'commit', '-m', 'build'], check=True, capture_output=True)
@@ -142,19 +189,27 @@ print('PAID_COST_USD: 0.25')
 """, encoding="utf-8")
             advisor = root / "advisor.py"
             advisor.write_text("""from pathlib import Path
-prompt = Path(__import__('os').environ['SY_PROMPT_FILE']).read_text()
-assert 'VERIFIER REVISE' in prompt
+import os
+prompt = Path(os.environ['SY_PROMPT_FILE']).read_text()
+assert 'feedback' in prompt
+assert Path(os.environ['SY_DIFF_FILE']).exists()
+assert os.environ['SY_BASE_SHA']
+assert Path.cwd() == Path(os.environ['SY_PROMPT_FILE']).parent
 print('Use the revision guidance.')
 print('PAID_COST_USD: 0.50')
 """, encoding="utf-8")
+            outfit = root / "outfit.py"
+            outfit.write_text("""import os, sys
+sys.exit(1 if os.environ['SY_ROUND'] == '0' else 0)
+""", encoding="utf-8")
             packet = root / "packet.toml"
-            packet.write_text('''packet_id = "pkt_advisor"
+            packet.write_text(f'''packet_id = "pkt_advisor"
 task_id = "tsk_advisor1234"
 objective = "Make the requested deterministic change."
 branch = "task/advisor"
 base_branch = "main"
 target_files = ["README.md"]
-pre_outfit = ["true"]
+pre_outfit = [{json.dumps(f"{sys.executable} {outfit}")}]
 ''', encoding="utf-8")
             command = lambda path: json.dumps([sys.executable, str(path)])
             (root / "shipyard.toml").write_text(f'''[yard]
@@ -182,7 +237,7 @@ pr_command = []
 merge_command = []
 ''', encoding="utf-8")
             result = subprocess.run([sys.executable, "-m", "shipyard.cli", "sling", "--packet", str(packet), "--dock", "local", "--json"], cwd=root, env={**os.environ, "PYTHONPATH": str(ROOT)}, capture_output=True, text=True)
-            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
             receipt = json.loads(result.stdout)
             self.assertEqual(receipt["advisor_calls"], 1)
             self.assertEqual(receipt["formula"]["run_telemetry"]["notes_count"], 1)

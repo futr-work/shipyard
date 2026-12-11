@@ -87,6 +87,7 @@ def validate_config(config: dict[str, Any]) -> dict[str, Any]:
     if not isinstance(gates.get("zone_paths"), list) or any(not isinstance(item, str) for item in gates["zone_paths"]):
         raise ValueError("gates.zone_paths must be a list of strings")
     adapters = config["adapters"]
+    adapters.setdefault("advisor", {"name": "advisor", "family": "", "command": [], "timeout_s": 300})
     for role in ("builder", "verifier"):
         if not isinstance(adapters.get(role), dict):
             raise ValueError(f"adapters.{role} must be a table")

@@ -32,7 +32,7 @@ examples/task-packet.json — executable Order reference.
 conformance/run_conformance.py — strict, bounded, fail-closed contract verifier.
 conformance/check_hygiene.py — secret, path, and repository hygiene verifier.
 shipyard/ — stdlib-only Formula CLI implementation and runtime gates.
-shipyard/cli.py — `sy init`, `check`, `sling`, `status`, and Logbook commands.
+shipyard/cli.py — `sy init`, `check`, `sling`, `status`, `radar`, and Logbook commands.
 shipyard/config.py — safe TOML configuration loading and validation.
 shipyard/packet.py — packet loading, digesting, and Material Readiness validation.
 shipyard/engine.py — bounded builder, verifier, and Dock Formula engine.

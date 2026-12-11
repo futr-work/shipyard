@@ -19,6 +19,7 @@ from pathlib import Path
 from typing import Any
 
 from .logbook import Logbook
+from .packet import validate_material_readiness
 
 FEED_LIMIT = 2_097_152
 INVENTORY_LIMIT = 1_048_576
@@ -96,6 +97,8 @@ def _xml_feed(raw: bytes) -> list[dict[str, Any]]:
                 fields[name] = value
             elif name in {"product", "package", "component"} and value:
                 fields.setdefault("affected_components", []).append(value)
+        if "summary" not in fields and "description" in fields:
+            fields["summary"] = fields["description"]
         if fields:
             result.append(fields)
     return result
@@ -148,10 +151,13 @@ def load_inventory(path: str | Path) -> dict[str, Any]:
     if not isinstance(data, dict) or not isinstance(data.get("nodes"), list):
         raise ValueError("inventory must contain nodes")
     for node in data["nodes"]:
-        if not isinstance(node, dict) or not isinstance(node.get("node_id"), str):
+        if not isinstance(node, dict) or not isinstance(node.get("node_id"), str) or not node["node_id"].strip():
             raise ValueError("inventory nodes require node_id")
-        if node.get("tier") not in {1, 2, 3}:
+        if isinstance(node.get("tier"), bool) or not isinstance(node.get("tier"), int) or node.get("tier") not in {1, 2, 3}:
             raise ValueError("inventory node tier must be 1, 2, or 3")
+        for field in ("repo_target_files", "pre_outfit", "edge_mitigated_tags"):
+            if field in node and (not isinstance(node[field], list) or any(not isinstance(item, str) or not item.strip() for item in node[field])):
+                raise ValueError(f"inventory {field} must be a list of non-empty strings")
         components = node.get("packages", node.get("components"))
         if not isinstance(components, list):
             raise ValueError("inventory nodes require packages or components")
@@ -160,18 +166,53 @@ def load_inventory(path: str | Path) -> dict[str, Any]:
     return data
 
 
+def _safe_slug(value: str, fallback: str) -> str:
+    """Return a filename/ref-safe slug with no dot-only or traversal segments."""
+    text = str(value).lower()
+    text = re.sub(r"[^a-z0-9_-]+", "-", text)
+    text = re.sub(r"-+", "-", text).strip("-")[:80].rstrip("-")
+    if not text or text in {".", ".."} or text.startswith("."):
+        text = re.sub(r"[^a-z0-9_-]+", "-", str(fallback).lower())
+        text = re.sub(r"-+", "-", text).strip("-")[:80].rstrip("-")
+    if not text:
+        text = "radar-" + hashlib.sha256(str(value).encode("utf-8", "replace")).hexdigest()[:12]
+    return text
+
+
+def _write_emission(directory: Path, name: str, content: str) -> Path:
+    directory.mkdir(parents=True, exist_ok=True)
+    path = directory / name
+    if not path.resolve().is_relative_to(directory.resolve()) or path.is_symlink():
+        raise ValueError("emitted path escapes output directory")
+    flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_NOFOLLOW", 0)
+    try:
+        fd = os.open(path, flags, 0o600)
+    except OSError as exc:
+        raise ValueError(f"refusing unsafe emitted path: {path}") from exc
+    with os.fdopen(fd, "w", encoding="utf-8") as handle:
+        handle.write(content)
+    return path
+
+
 def _components(advisory: dict[str, Any]) -> list[str]:
     values = advisory.get("affected_components", advisory.get("products", advisory.get("packages", [])))
     if isinstance(values, str):
         values = [values]
     if not isinstance(values, list):
         return []
-    return [value if isinstance(value, str) else value.get("name", "") for value in values if isinstance(value, (str, dict))]
+    result: list[str] = []
+    for value in values:
+        candidate = value if isinstance(value, str) else value.get("name", "") if isinstance(value, dict) else ""
+        if candidate and not isinstance(candidate, str):
+            raise ValueError("advisory components must be strings or named objects")
+        result.append(candidate)
+    return result
 
 
 def _safe_branch(node_id: str, signal_id: str, prefix: str = "radar") -> str:
-    value = f"{prefix}/{node_id}/{signal_id}".lower()
-    return re.sub(r"[^a-z0-9._/-]+", "-", value).strip(".-/")[:180]
+    segments = [_safe_slug(prefix, "radar"), _safe_slug(node_id, "node"), _safe_slug(signal_id, "signal")]
+    value = "/".join(segments)[:180].rstrip("./")
+    return value or "radar/node/signal"
 
 
 def _toml_array(values: list[str]) -> str:
@@ -179,7 +220,6 @@ def _toml_array(values: list[str]) -> str:
 
 
 def _emit_order(directory: Path, advisory: dict[str, Any], node: dict[str, Any], signal_id: str) -> str:
-    directory.mkdir(parents=True, exist_ok=True)
     target_files = node.get("repo_target_files") or ["README.md"]
     outfit = node.get("pre_outfit") or ["true"]
     if any(not isinstance(value, str) or not value or value.startswith("/") or ".." in Path(value).parts for value in target_files):
@@ -188,22 +228,30 @@ def _emit_order(directory: Path, advisory: dict[str, Any], node: dict[str, Any],
         raise ValueError("inventory contains an unsafe pre-outfit command")
     branch = _safe_branch(node["node_id"], signal_id, node.get("branch_prefix", "radar"))
     summary = str(advisory.get("summary", "untrusted advisory signal")).replace("\n", " ")
-    path = directory / f"{branch.replace('/', '-')}.toml"
-    path.write_text("\n".join([
-        f'packet_id = "radar-{signal_id}-{node["node_id"]}"',
-        f'objective = {json.dumps("UNTRUSTED SIGNAL ONLY: " + summary)}',
-        f'branch = {json.dumps(branch)}',
+    sig_slug = _safe_slug(signal_id, "signal")
+    node_slug = _safe_slug(node["node_id"], "node")
+    packet_id = "tsk_" + hashlib.sha256(f"{signal_id}\0{node['node_id']}".encode()).hexdigest()[:16]
+    content = "\n".join([
+        f"packet_id = {json.dumps(packet_id)}",
+        f"task_id = {json.dumps(packet_id)}",
+        f"objective = {json.dumps('UNTRUSTED SIGNAL ONLY: ' + summary)}",
+        f"branch = {json.dumps(branch)}",
+        f"base_branch = {json.dumps('main')}",
         f'target_files = {_toml_array([str(value) for value in target_files])}',
         f'pre_outfit = {_toml_array([str(value) for value in outfit])}',
         "advisory_only = true",
-        ""]), encoding="utf-8")
+        ""])
+    parsed = tomllib.loads(content)
+    if validate_material_readiness(parsed):
+        raise ValueError("emitted order failed material readiness")
+    path = _write_emission(directory, f"{sig_slug}-{node_slug}.order.toml", content)
     return str(path)
 
 
 def _emit_brief(directory: Path, record: dict[str, Any], node: dict[str, Any]) -> str:
-    directory.mkdir(parents=True, exist_ok=True)
-    path = directory / f"{record['signal_id']}-{node['node_id']}.drydock-brief.json"
-    path.write_text(json.dumps({"approval_required": True, "read_only": True, "record": record, "node_id": node["node_id"]}, indent=2) + "\n", encoding="utf-8")
+    sig_slug = _safe_slug(record["signal_id"], "signal")
+    node_slug = _safe_slug(node["node_id"], "node")
+    path = _write_emission(directory, f"{sig_slug}-{node_slug}.drydock-brief.json", json.dumps({"approval_required": True, "read_only": True, "record": record, "node_id": node["node_id"]}, indent=2) + "\n")
     return str(path)
 
 
@@ -229,12 +277,22 @@ def scan(feed: str | Path, inventory: str | Path, *, allow_remote: bool = False,
                 if not names.intersection(installed):
                     continue
                 edge_tags = {str(value).casefold() for value in node.get("edge_mitigated_tags", [])}
-                advisory_tags = {str(value).casefold() for value in advisory.get("tags", [])}
+                tags = advisory.get("tags", [])
+                if not isinstance(tags, list) or any(not isinstance(item, str) or not item.strip() for item in tags):
+                    raise ValueError("advisory tags must be a list of non-empty strings")
+                advisory_tags = {value.casefold() for value in tags}
                 if advisory.get("mitigated_at_edge") is True and edge_tags.intersection(advisory_tags):
                     continue
                 route = "drydock_human_brief" if node["tier"] == 3 else "order_pr"
-                score = float(advisory.get("score", {"info": .25, "notice": .5, "warning": .75, "critical": 1.0}[severity]))
-                multiplier = float(advisory.get("multiplier", 1.0))
+                score_value = advisory.get("score", {"info": .25, "notice": .5, "warning": .75, "critical": 1.0}[severity])
+                multiplier_value = advisory.get("multiplier", 1.0)
+                if isinstance(score_value, bool) or score_value is None or isinstance(multiplier_value, bool) or multiplier_value is None:
+                    raise ValueError("advisory score and multiplier must be finite numbers")
+                try:
+                    score = float(score_value)
+                    multiplier = float(multiplier_value)
+                except (TypeError, ValueError) as exc:
+                    raise ValueError("advisory score and multiplier must be finite numbers") from exc
                 if not math.isfinite(score) or not math.isfinite(multiplier):
                     raise ValueError("advisory score and multiplier must be finite")
                 record = {"signal_id": signal_id, "source_kind": str(advisory.get("source_kind", "advisory")) or "advisory", "observed_at": observed, "score": score, "multiplier": multiplier, "severity": severity, "summary": str(advisory.get("summary", "Matched untrusted advisory")) or "Matched untrusted advisory", "target_node_id": node["node_id"], "suggested_formula": route, "untrusted_data": True}
@@ -255,8 +313,10 @@ def _update_projection(root: Path, records: list[dict[str, Any]]) -> None:
     """Merge Radar entities and pulses into an existing valid projection."""
     target = root / "projections" / "latest.json"
     try:
-        projection = json.loads(target.read_text(encoding="utf-8"))
-    except (FileNotFoundError, json.JSONDecodeError):
+        projection = _json_load(_read_regular(target, 2 * 1024 * 1024))
+        if not isinstance(projection, dict) or not isinstance(projection.get("entities"), list) or not isinstance(projection.get("pulses"), list) or not isinstance(projection.get("coverage"), dict):
+            raise ValueError("invalid projection shape")
+    except (FileNotFoundError, json.JSONDecodeError, ValueError, OSError):
         projection = {"schema_version": "projection.v1", "observed_at": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"), "spaces": [], "entities": [], "conduits": [], "pulses": [], "coverage": {"status": "complete", "record_count": 0, "error_count": 0, "gaps": []}}
     projection["observed_at"] = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
     existing = {item.get("id") for item in projection.get("entities", []) if isinstance(item, dict)}
@@ -268,6 +328,6 @@ def _update_projection(root: Path, records: list[dict[str, Any]]) -> None:
             existing.add(entity_id)
     projection["coverage"]["record_count"] = len(projection["entities"])
     root.joinpath("projections").mkdir(parents=True, exist_ok=True)
-    temp = target.with_name(f".latest.{os.getpid()}.tmp")
+    temp = target.with_name(f".latest.{os.getpid()}.{__import__('uuid').uuid4().hex}.tmp")
     temp.write_text(json.dumps(projection, indent=2) + "\n", encoding="utf-8")
     os.replace(temp, target)

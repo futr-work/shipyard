@@ -147,7 +147,7 @@ def _receipt(
 def _run_advisor(
     advisor: dict[str, Any], run_dir: Path, worktree: Path, run_id: str,
     packet: dict[str, Any], round_number: int, feedback: str,
-    diff_file: Path | None,
+    diff_file: Path | None, base_sha: str,
 ) -> tuple[str, float]:
     """Ask an optional advisor while proving it did not alter the checkout."""
     prompt_path = run_dir / f"advisor-prompt-{round_number}.json"
@@ -157,17 +157,20 @@ def _run_advisor(
     }, indent=2) + "\n", encoding="utf-8")
     before_status = git(worktree, "status", "--porcelain").stdout
     before_head = git(worktree, "rev-parse", "HEAD").stdout.strip()
-    values = {"base_sha": "", "head_sha": before_head, "diff_file": str(diff_file or "")}
+    values = {"base_sha": base_sha, "head_sha": before_head, "branch": packet.get("branch", ""), "base_branch": packet.get("base_branch", "main"), "diff_file": str(diff_file or ""), "round": round_number, "run_id": run_id, "packet_id": packet.get("packet_id", "")}
     environment = os.environ.copy()
     environment.update({
         "SY_PROMPT_FILE": str(prompt_path), "SY_WORKTREE": str(worktree),
         "SY_RUN_ID": run_id, "SY_PACKET_ID": str(packet.get("packet_id", "")),
         "SY_ROUND": str(round_number), "SY_DIFF_FILE": str(diff_file or ""),
+        "SY_BASE_SHA": base_sha, "SY_HEAD_SHA": before_head,
+        "SY_BRANCH": str(packet.get("branch", "")),
+        "SY_BASE_BRANCH": str(packet.get("base_branch", "main")),
     })
     try:
         result = subprocess.run(
-            format_command(advisor["command"], {"prompt_file": prompt_path, "worktree": worktree, "run_id": run_id, "packet_id": packet.get("packet_id", ""), "round": round_number, **values}),
-            cwd=worktree, env=environment, shell=False, capture_output=True,
+            format_command(advisor["command"], {"prompt_file": prompt_path, "worktree": worktree, **values}),
+            cwd=run_dir, env=environment, shell=False, capture_output=True,
             text=True, timeout=advisor["timeout_s"],
         )
     except (OSError, subprocess.SubprocessError) as exc:
@@ -182,7 +185,7 @@ def _run_advisor(
     cost = parse_paid_cost(output)
     if cost is None:
         raise RunError("advisor paid_cost_usd is invalid")
-    guidance = "\n".join(line for line in result.stdout.splitlines() if not line.startswith("PAID_COST_USD:"))
+    guidance = "\n".join(line for line in result.stdout.splitlines() if not line.lstrip().startswith("PAID_COST_USD:"))
     return guidance.strip(), cost
 
 
@@ -336,7 +339,7 @@ def run_formula(
                 guidance, advisor_cost = _run_advisor(
                     config["adapters"]["advisor"], run_dir, worktree, run_id,
                     packet, round_number, feedback,
-                    diff_path if diff_path.exists() else None,
+                    diff_path if diff_path.exists() else None, base_sha,
                 )
                 advisor_calls += 1
                 total_cost += advisor_cost
@@ -376,6 +379,8 @@ def run_formula(
             ):
                 raise RunError("builder_commit mismatch")
 
+            diff_path = run_dir / f"diff-{round_number}.patch"
+            diff_path.write_text(git(worktree, "diff", f"{base_sha}..{head}").stdout, encoding="utf-8")
             outfit_failure = _run_pre_outfit(packet, worktree, round_number)
             if outfit_failure:
                 feedback = "PRE_OUTFIT FAILED:\n" + outfit_failure
@@ -385,9 +390,7 @@ def run_formula(
                 break
 
             changed = git(worktree, "diff", "--name-only", f"{base_sha}..{head}").stdout.splitlines()
-            diff = git(worktree, "diff", f"{base_sha}..{head}").stdout
-            diff_file = run_dir / f"diff-{round_number}.patch"
-            diff_file.write_text(diff, encoding="utf-8")
+            diff_file = diff_path
             if config["gates"]["enforce_zone_scope"] and not zone_scope_ok(
                 changed, packet["target_files"], False
             ):
@@ -515,7 +518,7 @@ def run_formula(
                     run_id, packet, "failed",
                     git(worktree, "rev-parse", "HEAD", check=False).stdout.strip() or "0" * 40
                     if worktree.exists() else "0" * 40,
-                    locals().get("base_sha", "0" * 40), 0.0,
+                    locals().get("base_sha", "0" * 40), total_cost,
                     producer_family, verifier_family, str(exc),
                     round(max(0.0, time.monotonic() - started), 3), forced_overrides,
                     advisor_calls,
