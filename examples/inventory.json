@@ -1,0 +1,1 @@
+{"nodes":[{"node_id":"node-app","tier":2,"packages":[{"name":"sample-runtime","version":"1.2.0"}],"repo_target_files":["README.md"],"pre_outfit":["true"],"branch_prefix":"radar"},{"node_id":"node-edge","tier":3,"components":[{"name":"sample-kernel","version":"6.1"}],"repo_target_files":["README.md"]}]}

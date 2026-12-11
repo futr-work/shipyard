@@ -19,6 +19,13 @@ family = "builder"
 command = ["python3", "verifier.py"]
 family = "verifier"
 
+[adapters.advisor]
+# Optional revision-only strategist. Leave command empty to disable it.
+name = "local-strategist"
+family = "advisor"
+command = []
+timeout_s = 300
+
 [dock]
 pr_command = []
 merge_command = []

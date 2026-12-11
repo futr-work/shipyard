@@ -41,6 +41,15 @@ def parser() -> argparse.ArgumentParser:
     status.add_argument("--config")
     status.add_argument("--json", action="store_true")
     status.add_argument("--limit", type=int, default=10)
+    radar = sub.add_parser("radar")
+    radar_sub = radar.add_subparsers(dest="radar_command", required=True)
+    scan = radar_sub.add_parser("scan")
+    scan.add_argument("--feed", required=True)
+    scan.add_argument("--inventory", required=True)
+    scan.add_argument("--config")
+    scan.add_argument("--emit-orders-dir")
+    scan.add_argument("--allow-remote", action="store_true")
+    scan.add_argument("--json", action="store_true")
     logbook = sub.add_parser("logbook")
     log_sub = logbook.add_subparsers(dest="log_command", required=True)
     for name in ("list", "search", "stats", "commit"):
@@ -63,7 +72,7 @@ def parser() -> argparse.ArgumentParser:
 def main(argv: list[str] | None = None) -> int:
     args = parser().parse_args(argv)
     config_path = getattr(args, "config", None) or "shipyard.toml"
-    config_explicit = "--config" in (argv if argv is not None else sys.argv[1:])
+    config_explicit = any(a == "--config" or a.startswith("--config=") for a in (argv if argv is not None else sys.argv[1:]))
     try:
         if args.command == "init":
             target = Path(config_path)
@@ -99,6 +108,11 @@ def main(argv: list[str] | None = None) -> int:
             result = {"ok": not errors, "digest": digest, "task_id": data["task_id"], "base_branch": data["base_branch"], "wip_active": wip, "max_wip": config["gates"]["max_wip"], "errors": errors}
             output(result, args.json)
             return 0 if result["ok"] else 1
+        if args.command == "radar":
+            from .radar import scan as radar_scan
+            result = radar_scan(args.feed, args.inventory, allow_remote=args.allow_remote, orders_dir=args.emit_orders_dir)
+            output(result, args.json)
+            return 0
         if args.command in {"sling", "run"}:
             if args.force and not args.force_reason.strip():
                 raise RunError("--force requires --force-reason")

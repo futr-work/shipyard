@@ -21,6 +21,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "adapters": {
         "builder": {"command": [], "family": "builder"},
         "verifier": {"command": [], "family": "verifier"},
+        "advisor": {"command": [], "family": "advisor", "name": "", "timeout_s": 300},
     },
     "dock": {
         "pr_command": [],
@@ -93,6 +94,15 @@ def validate_config(config: dict[str, Any]) -> dict[str, Any]:
         _command(section.get("command"), f"adapters.{role}.command")
         if not isinstance(section.get("family"), str) or not section["family"].strip():
             raise ValueError(f"adapters.{role}.family must be non-empty")
+    advisor = adapters.get("advisor")
+    if not isinstance(advisor, dict):
+        raise ValueError("adapters.advisor must be a table")
+    _command(advisor.get("command"), "adapters.advisor.command")
+    for key in ("name", "family"):
+        if not isinstance(advisor.get(key), str):
+            raise ValueError(f"adapters.advisor.{key} must be a string")
+    if not isinstance(advisor.get("timeout_s"), int) or isinstance(advisor["timeout_s"], bool) or advisor["timeout_s"] <= 0:
+        raise ValueError("adapters.advisor.timeout_s must be a positive integer")
     dock = config["dock"]
     _command(dock.get("pr_command"), "dock.pr_command")
     _command(dock.get("merge_command"), "dock.merge_command")
@@ -121,4 +131,33 @@ def load_config(path: str | Path = "shipyard.toml", *, allow_default: bool = Tru
 
 def render_default_config() -> str:
     """Return a documented starter configuration."""
-    return """[yard]\nname = \"ship-yard\"\nbase_branch = \"main\"\n\n[gates]\nmax_wip = 2\nmax_revise = 2\nwip_check_command = []\nenforce_zone_scope = false\nzone_paths = []\n\n[adapters.builder]\ncommand = []\nfamily = \"builder\"\n\n[adapters.verifier]\ncommand = []\nfamily = \"verifier\"\n\n[dock]\npr_command = []\nmerge_command = []\n"""
+    return """[yard]
+name = "ship-yard"
+base_branch = "main"
+
+[gates]
+max_wip = 2
+max_revise = 2
+wip_check_command = []
+enforce_zone_scope = false
+zone_paths = []
+
+[adapters.builder]
+command = []
+family = "builder"
+
+[adapters.verifier]
+command = []
+family = "verifier"
+
+[adapters.advisor]
+# Optional revision strategist; an empty command keeps this disabled.
+name = ""
+family = "advisor"
+command = []
+timeout_s = 300
+
+[dock]
+pr_command = []
+merge_command = []
+"""

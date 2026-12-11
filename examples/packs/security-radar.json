@@ -1,0 +1,1 @@
+{"id":"security-radar","version":"0.3.0","node_kind":"domain_shipyard","required_capabilities":["sense","review"],"domain_assets":{"brand_kits":[],"styles":[],"templates":[],"accounts":[]},"formulas":["formula-sling"],"runtime_profile":{"mode":"read-only","airgap":true}}

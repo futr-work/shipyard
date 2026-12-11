@@ -1,0 +1,193 @@
+"""v0.3 Radar, safety, and small integration regressions."""
+
+from __future__ import annotations
+
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import unittest
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+
+from conformance import run_conformance
+from shipyard.adapters import format_command
+from shipyard.radar import load_feed, load_inventory, scan
+
+
+class _FeedHandler(BaseHTTPRequestHandler):
+    payload = b'{"items":[{"id":"http-signal","packages":["sample-runtime"]}]}'
+    redirect = False
+
+    def do_GET(self) -> None:  # noqa: N802 - standard library handler API
+        if self.redirect:
+            self.send_response(302)
+            self.send_header("Location", "/feed")
+            self.end_headers()
+            return
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(self.payload)))
+        self.end_headers()
+        self.wfile.write(self.payload)
+
+    def log_message(self, fmt: str, *args: object) -> None:
+        return
+
+
+class RadarV03Tests(unittest.TestCase):
+    def test_local_scan_matches_components_and_contracts(self) -> None:
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            feed = root / "feed.json"
+            feed.write_text(json.dumps({"advisories": [
+                {"signal_id": "one", "affected_components": ["Runtime"], "severity": "warning", "summary": "Review runtime"},
+                {"signal_id": "two", "packages": ["absent"], "severity": "critical", "summary": "No match"},
+            ]}), encoding="utf-8")
+            inventory = root / "inventory.json"
+            inventory.write_text(json.dumps({"nodes": [{"node_id": "app", "tier": 2, "packages": [{"name": "runtime", "version": "1"}]}]}), encoding="utf-8")
+            records = scan(feed, inventory, orders_dir=root / "orders", shipyard_root=root / ".shipyard")
+            self.assertEqual(len(records), 1)
+            self.assertEqual(run_conformance.validate_document("radar", records[0]), [])
+            memory = next(iter(__import__("shipyard.logbook", fromlist=["Logbook"]).Logbook(root / ".shipyard").list_memory()))
+            self.assertEqual(run_conformance.validate_document("memory", memory), [])
+            projection = json.loads((root / ".shipyard/projections/latest.json").read_text())
+            self.assertEqual(run_conformance.validate_document("projection", projection), [])
+            self.assertEqual(len(list((root / "orders").glob("*.toml"))), 1)
+            scan(feed, inventory, shipyard_root=root / ".shipyard")
+            book_path = root / ".shipyard/logbook.db"
+            import sqlite3
+            with sqlite3.connect(book_path) as db:
+                self.assertEqual(db.execute("SELECT COUNT(*) FROM memory_records").fetchone()[0], 1)
+
+    def test_tier_three_is_brief_only(self) -> None:
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            (root / "feed.json").write_text(json.dumps([{"id": "host", "products": ["os"], "summary": "Host review"}]))
+            (root / "inventory.json").write_text(json.dumps({"nodes": [{"node_id": "host-a", "tier": 3, "components": [{"name": "OS", "version": "1"}]}]}))
+            scan(root / "feed.json", root / "inventory.json", orders_dir=root / "orders", shipyard_root=root / ".shipyard")
+            self.assertEqual(list((root / "orders").glob("*.toml")), [])
+            self.assertEqual(len(list((root / "orders").glob("*.drydock-brief.json"))), 1)
+
+    def test_remote_and_symlink_boundaries(self) -> None:
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            feed = root / "feed.json"
+            feed.write_text("[]")
+            link = root / "link.json"
+            link.symlink_to(feed)
+            with self.assertRaises(OSError):
+                load_feed(link)
+            with self.assertRaises(ValueError):
+                load_feed("file://" + str(feed))
+            try:
+                server = ThreadingHTTPServer(("127.0.0.1", 0), _FeedHandler)
+            except PermissionError:
+                self.skipTest("network sockets are unavailable in this test environment")
+            thread = __import__("threading").Thread(target=server.serve_forever, daemon=True)
+            thread.start()
+            try:
+                url = f"http://127.0.0.1:{server.server_port}/feed"
+                self.assertEqual(len(load_feed(url)), 1)
+                _FeedHandler.redirect = True
+                with self.assertRaises(ValueError):
+                    load_feed(url)
+            finally:
+                _FeedHandler.redirect = False
+                server.shutdown()
+
+    def test_inventory_symlink_and_single_pass_formatting(self) -> None:
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            inventory = root / "inventory.json"
+            inventory.write_text('{"nodes": []}')
+            link = root / "inventory-link.json"
+            link.symlink_to(inventory)
+            with self.assertRaises(OSError):
+                load_inventory(link)
+        self.assertEqual(format_command(["{title}", "{pr_url}"], {"title": "{pr_url}", "pr_url": "URL"}), ["{pr_url}", "URL"])
+
+    def test_config_equals_form_fails_closed(self) -> None:
+        result = subprocess.run([sys.executable, "-m", "shipyard.cli", "status", "--config=/nonexistent.toml"], cwd=ROOT, capture_output=True, text=True, env={**os.environ, "PYTHONPATH": str(ROOT)})
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("configuration not found", result.stderr)
+
+    def test_advisor_wakes_only_for_revision_and_is_telemetried(self) -> None:
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            subprocess.run(["git", "init", "-b", "main"], cwd=root, check=True, capture_output=True)
+            (root / "README.md").write_text("base\n")
+            subprocess.run(["git", "add", "README.md"], cwd=root, check=True)
+            subprocess.run(["git", "-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-m", "base"], cwd=root, check=True, capture_output=True)
+            builder = root / "builder.py"
+            builder.write_text("""import os
+import subprocess
+from pathlib import Path
+Path('README.md').write_text('fixed\\n' if os.environ['SY_ROUND'] != '0' else 'first\\n')
+subprocess.run(['git', 'add', 'README.md'], check=True)
+subprocess.run(['git', '-c', 'user.name=Builder', '-c', 'user.email=builder@example.invalid', 'commit', '-m', 'build'], check=True, capture_output=True)
+print('BUILDER_COMMIT: ' + subprocess.check_output(['git', 'rev-parse', 'HEAD'], text=True).strip())
+""", encoding="utf-8")
+            verifier = root / "verifier.py"
+            verifier.write_text("""import os
+import subprocess
+head = subprocess.check_output(['git', 'rev-parse', 'HEAD'], text=True).strip()
+print('OPERATOR_VERDICT: ' + ('REVISE' if os.environ['SY_ROUND'] == '0' else 'ACCEPT'))
+print('REVIEWED_COMMIT: ' + head)
+print('PAID_COST_USD: 0.25')
+""", encoding="utf-8")
+            advisor = root / "advisor.py"
+            advisor.write_text("""from pathlib import Path
+prompt = Path(__import__('os').environ['SY_PROMPT_FILE']).read_text()
+assert 'VERIFIER REVISE' in prompt
+print('Use the revision guidance.')
+print('PAID_COST_USD: 0.50')
+""", encoding="utf-8")
+            packet = root / "packet.toml"
+            packet.write_text('''packet_id = "pkt_advisor"
+task_id = "tsk_advisor1234"
+objective = "Make the requested deterministic change."
+branch = "task/advisor"
+base_branch = "main"
+target_files = ["README.md"]
+pre_outfit = ["true"]
+''', encoding="utf-8")
+            command = lambda path: json.dumps([sys.executable, str(path)])
+            (root / "shipyard.toml").write_text(f'''[yard]
+name = "test"
+base_branch = "main"
+[gates]
+max_wip = 2
+max_revise = 1
+wip_check_command = []
+enforce_zone_scope = false
+zone_paths = []
+[adapters.builder]
+command = {command(builder)}
+family = "builder"
+[adapters.verifier]
+command = {command(verifier)}
+family = "verifier"
+[adapters.advisor]
+name = "revision"
+family = "builder"
+command = {command(advisor)}
+timeout_s = 30
+[dock]
+pr_command = []
+merge_command = []
+''', encoding="utf-8")
+            result = subprocess.run([sys.executable, "-m", "shipyard.cli", "sling", "--packet", str(packet), "--dock", "local", "--json"], cwd=root, env={**os.environ, "PYTHONPATH": str(ROOT)}, capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            receipt = json.loads(result.stdout)
+            self.assertEqual(receipt["advisor_calls"], 1)
+            self.assertEqual(receipt["formula"]["run_telemetry"]["notes_count"], 1)
+            self.assertEqual(receipt["formula"]["run_telemetry"]["paid_cost_usd"], 0.75)
+
+
+if __name__ == "__main__":
+    unittest.main()
