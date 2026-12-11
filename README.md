@@ -82,6 +82,19 @@ python3 conformance/check_hygiene.py
 python3 -m unittest discover -s tests -p "test_*.py" -v
 ```
 
+Radar matches bounded local feeds to an inventory and treats every signal as
+untrusted input:
+
+```sh
+sy radar scan --feed examples/feeds/sample-advisories.json \
+  --inventory examples/inventory.json --emit-orders-dir .shipyard/orders --json
+```
+
+HTTP(S) feeds must be loopback unless `--allow-remote` is explicitly supplied;
+redirects and other URL schemes are rejected. An optional `[adapters.advisor]`
+runs only before a revision-round Builder, never on a successful Round 0, and
+is fail-closed if it changes the worktree.
+
 The schemas and contract composition live in [`spec/`](spec/). Start with the
 founding argument in [`MANIFESTO.md`](MANIFESTO.md), then use the
 [Ship Yard Guide](guide/README.md). Agents can use [`llms.txt`](llms.txt) as

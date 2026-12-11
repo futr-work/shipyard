@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import re
 import subprocess
 from pathlib import Path
 from typing import Any
@@ -16,14 +17,8 @@ PLACEHOLDERS = (
 
 def format_command(command: list[str], values: dict[str, Any]) -> list[str]:
     """Substitute literal known placeholders without interpreting format syntax."""
-    formatted = []
-    for item in command:
-        value = item
-        for key in PLACEHOLDERS:
-            if key in values:
-                value = value.replace(f"{{{key}}}", str(values[key]))
-        formatted.append(value)
-    return formatted
+    pattern = re.compile(r"\{(" + "|".join(PLACEHOLDERS) + r")\}")
+    return [pattern.sub(lambda match: str(values[match.group(1)]) if match.group(1) in values else match.group(0), item) for item in command]
 
 
 def run_adapter(command: list[str], *, prompt_file: Path, worktree: Path, run_id: str, packet: dict[str, Any], round_number: int, values: dict[str, str] | None = None) -> subprocess.CompletedProcess[str]:

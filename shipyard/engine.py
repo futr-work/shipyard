@@ -74,6 +74,7 @@ def _receipt(
     reason: str = "",
     duration: float = 0.0,
     forced_overrides: list[dict[str, Any]] | None = None,
+    advisor_calls: int = 0,
 ) -> dict[str, Any]:
     """Build the three schema-shaped documents carried by every receipt."""
     return {
@@ -87,7 +88,7 @@ def _receipt(
         "reason": reason,
         "formula": {
             "formula_id": "formula-sling",
-            "version": "0.2.0",
+            "version": "0.3.0",
             "steps": [
                 {
                     "id": "build",
@@ -117,10 +118,11 @@ def _receipt(
                 "handoff_target": "dock",
                 "work_duration_s": duration,
                 "paid_cost_usd": cost,
-                "notes_count": 0,
+                "notes_count": advisor_calls,
             },
         },
         **({"forced_overrides": forced_overrides} if forced_overrides else {}),
+        "advisor_calls": advisor_calls,
         "gates": {
             "untrusted_input_airgap": True,
             "require_cross_family_verification": True,
@@ -140,6 +142,51 @@ def _receipt(
             },
         },
     }
+
+
+def _run_advisor(
+    advisor: dict[str, Any], run_dir: Path, worktree: Path, run_id: str,
+    packet: dict[str, Any], round_number: int, feedback: str,
+    diff_file: Path | None, base_sha: str,
+) -> tuple[str, float]:
+    """Ask an optional advisor while proving it did not alter the checkout."""
+    prompt_path = run_dir / f"advisor-prompt-{round_number}.json"
+    prompt_path.write_text(json.dumps({
+        "packet": packet, "feedback": feedback, "round": round_number,
+        "diff_file": str(diff_file) if diff_file else None,
+    }, indent=2) + "\n", encoding="utf-8")
+    before_status = git(worktree, "status", "--porcelain").stdout
+    before_head = git(worktree, "rev-parse", "HEAD").stdout.strip()
+    values = {"base_sha": base_sha, "head_sha": before_head, "branch": packet.get("branch", ""), "base_branch": packet.get("base_branch", "main"), "diff_file": str(diff_file or ""), "round": round_number, "run_id": run_id, "packet_id": packet.get("packet_id", "")}
+    environment = os.environ.copy()
+    environment.update({
+        "SY_PROMPT_FILE": str(prompt_path), "SY_WORKTREE": str(worktree),
+        "SY_RUN_ID": run_id, "SY_PACKET_ID": str(packet.get("packet_id", "")),
+        "SY_ROUND": str(round_number), "SY_DIFF_FILE": str(diff_file or ""),
+        "SY_BASE_SHA": base_sha, "SY_HEAD_SHA": before_head,
+        "SY_BRANCH": str(packet.get("branch", "")),
+        "SY_BASE_BRANCH": str(packet.get("base_branch", "main")),
+    })
+    try:
+        result = subprocess.run(
+            format_command(advisor["command"], {"prompt_file": prompt_path, "worktree": worktree, **values}),
+            cwd=run_dir, env=environment, shell=False, capture_output=True,
+            text=True, timeout=advisor["timeout_s"],
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise RunError(f"advisor_failed: {exc}") from exc
+    after_status = git(worktree, "status", "--porcelain").stdout
+    after_head = git(worktree, "rev-parse", "HEAD").stdout.strip()
+    if before_status != after_status or after_status.strip() or before_head != after_head:
+        raise RunError("advisor_mutated_worktree")
+    if result.returncode:
+        raise RunError("advisor_failed: " + (result.stderr.strip() or "adapter returned non-zero"))
+    output = result.stdout + "\n" + result.stderr
+    cost = parse_paid_cost(output)
+    if cost is None:
+        raise RunError("advisor paid_cost_usd is invalid")
+    guidance = "\n".join(line for line in result.stdout.splitlines() if not line.lstrip().startswith("PAID_COST_USD:"))
+    return guidance.strip(), cost
 
 
 def _run_pre_outfit(
@@ -233,6 +280,9 @@ def run_formula(
     worktree = root / ".shipyard" / "worktrees" / run_id
     forced = False
     forced_overrides: list[dict[str, Any]] = []
+    reserved = False
+    advisor_calls = 0
+    total_cost = 0.0
     try:
         external_wip = run_wip_check(config["gates"]["wip_check_command"])
         try:
@@ -242,6 +292,7 @@ def run_formula(
             )
         except ValueError as exc:
             raise RunError(str(exc)) from exc
+        reserved = True
         forced = wip >= config["gates"]["max_wip"]
         if forced:
             forced_overrides = [{"reason": force_reason.strip(), "wip_count": wip}]
@@ -277,11 +328,23 @@ def run_formula(
         git(root, "worktree", "add", "-b", packet["branch"], str(worktree), packet["base_branch"])
         base_sha = git(worktree, "rev-parse", "HEAD").stdout.strip()
         feedback = ""
+        advisor_pending = False
         previous_head: str | None = None
         final_receipt: dict[str, Any] | None = None
 
         for round_number in range(config["gates"]["max_revise"] + 1):
             _check_digest(packet_file, digest)
+            if round_number > 0 and advisor_pending and config["adapters"]["advisor"]["command"]:
+                diff_path = run_dir / f"diff-{round_number - 1}.patch"
+                guidance, advisor_cost = _run_advisor(
+                    config["adapters"]["advisor"], run_dir, worktree, run_id,
+                    packet, round_number, feedback,
+                    diff_path if diff_path.exists() else None, base_sha,
+                )
+                advisor_calls += 1
+                total_cost += advisor_cost
+                feedback = ("ADVISOR GUIDANCE:\n" + guidance + "\n\n" + feedback).strip()
+                advisor_pending = False
             prompt = run_dir / f"builder-{round_number}.json"
             _prompt(prompt, packet, feedback)
             built = run_adapter(
@@ -316,17 +379,18 @@ def run_formula(
             ):
                 raise RunError("builder_commit mismatch")
 
+            diff_path = run_dir / f"diff-{round_number}.patch"
+            diff_path.write_text(git(worktree, "diff", f"{base_sha}..{head}").stdout, encoding="utf-8")
             outfit_failure = _run_pre_outfit(packet, worktree, round_number)
             if outfit_failure:
                 feedback = "PRE_OUTFIT FAILED:\n" + outfit_failure
+                advisor_pending = True
                 if round_number < config["gates"]["max_revise"]:
                     continue
                 break
 
             changed = git(worktree, "diff", "--name-only", f"{base_sha}..{head}").stdout.splitlines()
-            diff = git(worktree, "diff", f"{base_sha}..{head}").stdout
-            diff_file = run_dir / f"diff-{round_number}.patch"
-            diff_file.write_text(diff, encoding="utf-8")
+            diff_file = diff_path
             if config["gates"]["enforce_zone_scope"] and not zone_scope_ok(
                 changed, packet["target_files"], False
             ):
@@ -360,6 +424,7 @@ def run_formula(
                 raise RunError("reviewed_commit mismatch")
             if verdict == "REVISE":
                 feedback = "VERIFIER REVISE:\n" + verifier_output
+                advisor_pending = True
                 continue
             if verdict != "ACCEPT":
                 raise RunError("operator_verdict missing or invalid")
@@ -367,17 +432,19 @@ def run_formula(
             if cost is None:
                 raise RunError("paid_cost_usd missing or invalid")
             _check_digest(packet_file, digest)
+            total_cost += cost
             final_receipt = _receipt(
                 run_id,
                 packet,
                 "accepted",
                 head,
                 base_sha,
-                cost,
+                total_cost,
                 producer_family,
                 verifier_family,
                 duration=round(max(0.0, time.monotonic() - started), 3),
                 forced_overrides=forced_overrides,
+                advisor_calls=advisor_calls,
             )
             break
 
@@ -389,12 +456,13 @@ def run_formula(
                 "scrapped",
                 head,
                 base_sha,
-                0.0,
+                total_cost,
                 producer_family,
                 verifier_family,
                 "scrap_and_rebrief",
                 duration=round(max(0.0, time.monotonic() - started), 3),
                 forced_overrides=forced_overrides,
+                advisor_calls=advisor_calls,
             )
             logbook.commit_memory(
                 packet["packet_id"],
@@ -443,16 +511,17 @@ def run_formula(
         write_projection(root / ".shipyard", run_id, final_receipt["status"], "complete", 0 if final_receipt["status"] == "accepted" else 1)
         return final_receipt
     except Exception as exc:
-        if logbook.db:
+        if reserved and logbook.db:
             try:
                 run_dir.mkdir(parents=True, exist_ok=True)
                 failure = _receipt(
                     run_id, packet, "failed",
                     git(worktree, "rev-parse", "HEAD", check=False).stdout.strip() or "0" * 40
                     if worktree.exists() else "0" * 40,
-                    locals().get("base_sha", "0" * 40), 0.0,
+                    locals().get("base_sha", "0" * 40), total_cost,
                     producer_family, verifier_family, str(exc),
                     round(max(0.0, time.monotonic() - started), 3), forced_overrides,
+                    advisor_calls,
                 )
                 failure["reason"] = str(exc)
                 (run_dir / "receipt.json").write_text(
