@@ -211,7 +211,7 @@ def _components(advisory: dict[str, Any]) -> list[str]:
 
 def _safe_branch(node_id: str, signal_id: str, prefix: str = "radar") -> str:
     segments = [_safe_slug(prefix, "radar"), _safe_slug(node_id, "node"), _safe_slug(signal_id, "signal")]
-    value = "/".join(segments)[:180].rstrip("./")
+    value = "/".join(segments)[:180].rstrip("./-")
     return value or "radar/node/signal"
 
 
