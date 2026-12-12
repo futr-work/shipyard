@@ -267,6 +267,28 @@ import subprocess
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(json.loads(result.stdout)["status"], "accepted")
 
+    def test_failed_run_with_no_commits_does_not_block_retry(self) -> None:
+        builder = self.root / "bad_builder.py"
+        builder.write_text("import sys\nsys.exit(1)\n", encoding="utf-8")
+        _, verifier = self.adapters(verdict_mode="accept")
+        self.write_config(builder, verifier)
+        packet = str(self.packet())
+        first = self.run_sy("sling", "--packet", packet, "--dock", "local")
+        second = self.run_sy("sling", "--packet", packet, "--dock", "local")
+        self.assertNotEqual(first.returncode, 0)
+        self.assertNotIn("branch already exists", second.stderr)
+        self.assertEqual(self.git("branch", "--list", "task/sample"), "")
+
+    def test_failed_run_with_commits_keeps_branch_with_actionable_error(self) -> None:
+        builder, verifier = self.adapters(verdict_mode="accept")
+        verifier.write_text("print('OPERATOR_VERDICT: ACCEPT')\nprint('REVIEWED_COMMIT: ' + '0' * 40)\n", encoding="utf-8")
+        self.write_config(builder, verifier)
+        packet = str(self.packet())
+        self.run_sy("sling", "--packet", packet, "--dock", "local")
+        self.assertIn("task/sample", self.git("branch", "--list", "task/sample"))
+        second = self.run_sy("sling", "--packet", packet, "--dock", "local")
+        self.assertIn("git branch -D task/sample", second.stderr)
+
     def test_stale_reviewed_commit_fails_closed(self) -> None:
         builder, verifier = self.adapters(verdict_mode="accept", stale=True)
         self.write_config(builder, verifier)
