@@ -15,15 +15,25 @@ PLACEHOLDERS = (
 )
 
 
+BASE_ENV_ALLOW = frozenset({"PATH", "HOME", "LANG", "LC_ALL", "LC_CTYPE", "TERM", "TMPDIR", "TZ", "PYTHONPATH", "PYTHONIOENCODING", "VIRTUAL_ENV", "SYSTEMROOT"})
+
+
+def scrubbed_env(environ: dict[str, str] | None = None, allow: tuple[str, ...] | list[str] = ()) -> dict[str, str]:
+    """Return a minimal environment: allowlisted names only, so ambient tokens never reach adapters."""
+    source = os.environ if environ is None else environ
+    permitted = BASE_ENV_ALLOW | set(allow)
+    return {k: v for k, v in source.items() if k in permitted}
+
+
 def format_command(command: list[str], values: dict[str, Any]) -> list[str]:
     """Substitute literal known placeholders without interpreting format syntax."""
     pattern = re.compile(r"\{(" + "|".join(PLACEHOLDERS) + r")\}")
     return [pattern.sub(lambda match: str(values[match.group(1)]) if match.group(1) in values else match.group(0), item) for item in command]
 
 
-def run_adapter(command: list[str], *, prompt_file: Path, worktree: Path, run_id: str, packet: dict[str, Any], round_number: int, values: dict[str, str] | None = None) -> subprocess.CompletedProcess[str]:
+def run_adapter(command: list[str], *, prompt_file: Path, worktree: Path, run_id: str, packet: dict[str, Any], round_number: int, values: dict[str, str] | None = None, env_allow: tuple[str, ...] | list[str] = ()) -> subprocess.CompletedProcess[str]:
     """Run an adapter without invoking a shell."""
-    env = os.environ.copy()
+    env = scrubbed_env(allow=env_allow)
     all_values = {"prompt_file": prompt_file, "worktree": worktree, "run_id": run_id,
                   "packet_id": packet.get("packet_id", ""), "branch": packet.get("branch", ""),
                   "base_branch": packet.get("base_branch", "main"), "round": round_number,

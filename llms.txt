@@ -44,7 +44,7 @@ shipyard/projection.py — atomic projection.v1 Bridge snapshots.
 bin/sy — source-checkout entry point for the Formula CLI.
 examples/shipyard.toml — documented CLI configuration template.
 examples/packets/sample-order.toml — documented runnable packet example.
-conformance/ci.workflow.yml — CI template for the two verifiers and tests.
+.github/workflows/ci.yml — CI for conformance, hygiene and tests.
 tests/test_conformance.py — adversarial unit coverage for contracts and hygiene.
 tests/test_sy_cli.py — integration coverage for the Formula CLI.
 tests/test_sy_v03_radar_advisor.py — Radar, Advisor, and v0.3 regression coverage.
