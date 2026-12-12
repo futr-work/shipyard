@@ -1,106 +1,337 @@
-# Ship Yard
+<div align="center">
 
-> Software factories stop at `git merge`. Ship Yard is the open standard for
-> building, launching, and compounding autonomous Ships — a shipyard that
-> builds shipyards — and the ships.
+<img src="docs/assets/ship-yard-hero-banner.svg" alt="Ship Yard — Build Shipyards. Launch Autonomous Ships. Chart Courses to Revenue." width="100%">
 
-Ship Yard is a small, public contract layer for recursive autonomous systems.
-It freezes interfaces and trust boundaries while implementations, languages,
-and domains compete behind them.
+<br/>
 
-## Three acts
+**The open standard and runnable Formula CLI for building shipyards — and launching, verifying, healing, and compounding autonomous Ships.**
 
-1. **Coding agents** make an interactive session a faster pair of hands.
-2. **Software factories** make production code at machine speed, then stop at
-   `git merge`.
-3. **Ship Yard** launches Ships, measures their economics, heals failures, and
-   compounds Lessons across privacy-fenced Domain Shipyards.
+<sub>Software factories stop at <code>git merge</code>. Ship Yard freezes the contracts, fail-closed gates, cross-family verification, airgapped Radar, and Logbook memory so any coding agent crew can build and scale recursive autonomous systems.</sub>
 
-Ship Yard builds on lessons learned from Rendition 1 edge pods and spatial
-atlases in `futr.work`'s first-generation factory work. It now stands cleanly
-on one unified Ship Yard vocabulary: Ships, Packs, Radar, Orders & Formulas,
-Logbook, Bridge, Drydock, and Skunkworks.
+<p>
+  <a href="pyproject.toml"><img src="https://img.shields.io/badge/version-v0.3.0-38bdf8?style=flat-square" alt="Version v0.3.0"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-34d399?style=flat-square" alt="MIT License"></a>
+  <a href="pyproject.toml"><img src="https://img.shields.io/badge/python-3.12%2B-60a5fa?style=flat-square&logo=python&logoColor=white" alt="Python 3.12+"></a>
+  <a href="pyproject.toml"><img src="https://img.shields.io/badge/dependencies-0-fbbf24?style=flat-square" alt="Zero External Dependencies"></a>
+  <a href="spec/schemas/"><img src="https://img.shields.io/badge/contracts-8%20JSON%20schemas-818cf8?style=flat-square" alt="8 JSON Schemas"></a>
+  <a href="https://futr.work"><img src="https://img.shields.io/badge/by-futr.work-111827?style=flat-square" alt="By futr.work"></a>
+</p>
 
-## The eight primitives
+<p>
+  <a href="#get-it-running">Quickstart</a> ·
+  <a href="#why-ship-yard">Why Ship Yard</a> ·
+  <a href="#30000ft-architecture">Architecture</a> ·
+  <a href="#closed-loop-voyage">Closed-Loop Voyage</a> ·
+  <a href="#the-five-hard-fail-closed-gates">Five Hard Gates</a> ·
+  <a href="#pluggable-crew--advisor">Crew &amp; Advisor</a> ·
+  <a href="#airgapped-radar">Radar</a> ·
+  <a href="#the-eight-public-primitives">8 Primitives</a> ·
+  <a href="#cli-reference">CLI</a> ·
+  <a href="#conformance-drydock--skunkworks">Conformance</a>
+</p>
 
-The standard stays small. Each primitive maps directly to one schema in
-[`spec/schemas/`](spec/schemas/).
+</div>
 
-1. `node.v1` — Ship Yard identity and hierarchy.
-2. `pack.v1` — portable blueprint for a Ship or Domain Shipyard.
-3. `radar.v1` — continuous sensing of untrusted signals, outliers, drift, and opportunities.
-4. `task-packet.v1` — durable Order identity and single-writer claim.
-5. `formula.v1` — repeatable multi-step DAG with live step progress and telemetry.
-6. `memory.v1` — the four-layer Logbook, Lessons, recall, and admission.
-7. `gates.v1` — fail-closed Drydock review, spend, and promotion policy.
-8. `projection.v1` — the read-only Bridge projection with no authority.
+---
 
-Orders are durable `tsk_` work orders. Formulas are repeatable DAGs that show
-live progress such as `12 of 13` and exact `$` unit economics. Packs stamp out
-Ships or entire Domain Shipyards. The Logbook uses `lite`, `hybrid`, or `full`
-profiles. The Bridge exists to check Radar, active Formula strips, exact `$`
-unit cost, Logbook Lessons, and `Needs You` gates — not to become 50 bloated
-admin forms. Drydock governs canaries and promotion; Skunkworks is where
-implementations prove themselves before launch.
+> **Agents:** if you were asked to get Ship Yard running or inspect this repository, start with [`llms.txt`](llms.txt) and follow [Get it running](#get-it-running) step by step. You do not need to install third-party Python dependencies (`python3 >= 3.12` stdlib + SQLite3 is everything). You are done when `python3 conformance/run_conformance.py --strict`, `python3 conformance/check_hygiene.py`, and `bin/sy check --packet examples/packets/sample-order.toml --json` all exit `0`.
 
-```mermaid
-flowchart TB
-  K[Ship Yard Open Standard]
-  K <--> A[Domain Shipyard A]
-  K <--> B[Domain Shipyard B]
-  K <--> C[Domain Shipyard C]
-  A <--> PA[Ships A]
-  B <--> PB[Ships B]
-  C <--> PC[Ships C]
-  PA -. privacy-fenced Radar and receipts .-> A
-  A -. privacy-fenced Lessons .-> PA
-  PB -. privacy-fenced Radar and receipts .-> B
-  B -. privacy-fenced Lessons .-> PB
-  PC -. privacy-fenced Radar and receipts .-> C
-  C -. privacy-fenced Lessons .-> PC
-  K <--> S[Skunkworks]
-  S -->|Conformance + benchmarks| D[Drydock]
-  D --> K
+---
+
+## Get it running
+
+This takes under a minute on macOS or Linux with **Python 3.12+** and **Git** — zero external packages required.
+
+**1. Clone the repository** (and optionally install `sy` on your `PATH`):
+
+```bash
+git clone https://github.com/futr-work/ship-yard.git
+cd ship-yard
+
+# Optional: expose `sy` globally in your environment, or invoke `./bin/sy` directly
+pip install -e .
 ```
 
-## 60-second quickstart
+**2. Initialize a Ship Yard configuration** in your repository:
 
-Initialize and inspect a runnable Formula CLI:
-
-```sh
+```bash
 bin/sy init
-bin/sy check --packet examples/packets/sample-order.toml
-bin/sy sling --packet examples/packets/sample-order.toml --dock local
-bin/sy status --json
 ```
 
-Run the three checks from the repository root:
+This creates a starter `shipyard.toml` (see [`examples/shipyard.toml`](examples/shipyard.toml)) and prepares `.shipyard/` for isolated worktree berths, SQLite Logbook receipts, and read-only Bridge projections.
 
-```sh
+**3. Validate an Order before dispatching any agent** (Material Readiness + WIP + family checks):
+
+```bash
+bin/sy check --packet examples/packets/sample-order.toml --json
+```
+
+**4. Send an Order through the closed-loop Formula:**
+
+```bash
+# Preview gate checks and the execution plan without running adapters
+bin/sy sling --packet examples/packets/sample-order.toml --dock local --dry-run --json
+```
+
+Once you configure `[adapters.builder]` and `[adapters.verifier]` in `shipyard.toml` (two distinct `family` values — see [Pluggable Crew & Advisor](#pluggable-crew--advisor)), run the full Builder &rarr; Pre-Outfit &rarr; Cross-Family Verifier &rarr; Dock voyage:
+
+```bash
+bin/sy sling --packet examples/packets/sample-order.toml --dock local
+```
+
+Use `--dock pr` to invoke your configured `[dock].pr_command` automatically on `OPERATOR_VERDICT: ACCEPT`, or `--dock merge` when your dock command merges accepted commits.
+
+**5. Inspect live Yard status, Radar signals, and the Logbook:**
+
+```bash
+# Read-only Yard & recent voyage projection
+bin/sy status --json
+
+# Run airgapped Radar against a bounded advisory feed + fleet inventory
+bin/sy radar scan \
+  --feed examples/feeds/sample-advisories.json \
+  --inventory examples/inventory.json \
+  --emit-orders-dir .shipyard/orders \
+  --json
+
+# Inspect committed receipts and Lessons in the SQLite Logbook
+bin/sy logbook list --json
+bin/sy logbook stats --json
+```
+
+---
+
+## Why Ship Yard
+
+### Three Acts
+
+1. **Coding agents** turn an interactive terminal into a faster pair of hands.
+2. **Software factories** parallelize coding agents to produce code at machine speed — and then stop at `git merge`.
+3. **Ship Yard** builds the shipyard itself as a portable Pack, launches autonomous **Ships**, enforces naval constraint management across isolated Berths, senses drift via airgapped **Radar**, and compounds **Lessons** upward across privacy-fenced Domain Shipyards.
+
+Ship Yard stands cleanly on one unified maritime vocabulary: **Ship Yard**, **Ships**, **Packs**, **Harbor Intake**, **Radar**, **Orders & Formulas**, **Governor & Crew**, **Advisor**, **Berths**, **Class Survey**, **Logbook**, **Bridge**, **Drydock**, and **Skunkworks**.
+
+### The Six Founding Principles
+
+<table>
+  <tr>
+    <td width="50%" valign="top">
+      <h4>1. A Shipyard Never Sails With Its Ships</h4>
+      Builders keep an independent vantage point, separate authority, and a clean trust boundary between production work and inspection.
+    </td>
+    <td width="50%" valign="top">
+      <h4>2. A Shipyard Is Itself Just a Pack</h4>
+      Recursion is a feature: the same declarative <code>pack.v1</code> blueprint describes an edge Ship, a Domain Shipyard, or the Meta-Shipyard.
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top">
+      <h4>3. Hardware &amp; Crew Are Disposable</h4>
+      Machines, desks, agent harnesses, and models change constantly. Schemas, receipts, Logbook Lessons, and fail-closed gates are the durable keel.
+    </td>
+    <td width="50%" valign="top">
+      <h4>4. Truth Beats Optimism</h4>
+      Fail closed. Verify independently across model families on exact commit SHAs. Treat untrusted input as data, never authority.
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top">
+      <h4>5. Sense &rarr; Heal &rarr; Learn &rarr; Lessons</h4>
+      Every incident, failed pre-outfit check, or scrapped attempt compounds upward into Logbook Lessons that prevent repeat failures fleet-wide.
+    </td>
+    <td width="50%" valign="top">
+      <h4>6. Skunkworks Is First-Class</h4>
+      Freeze interfaces, not implementations. Rival harnesses and alternative engines compete openly through the Conformance Suite and Drydock.
+    </td>
+  </tr>
+</table>
+
+### Real-World Shipyard Constraint Management
+
+Agentic engineering rarely stalls because agents cannot write code fast enough — it stalls on integration, verification bandwidth, and half-finished work piling up. Ship Yard translates proven naval shipbuilding discipline directly into code (see [`guide/04-constraint-management-and-real-shipyard-ops.md`](guide/04-constraint-management-and-real-shipyard-ops.md)):
+
+| Shipyard Habit | Ship Yard Equivalent | What It Prevents |
+|---|---|---|
+| **Work packaging** | Scoped `task-packet.v1` Order (objective, target files, acceptance checks) | Scope sprawl and unrequested refactors |
+| **Build by zone, not layer** | Vertical-slice Berths with optional `enforce_zone_scope = true` | Merge collisions and ambiguous ownership |
+| **Material readiness gates** | `sy check` validates spec, branch, target files, and clean base before launch | Agents inventing assumptions on vague specs |
+| **Pre-outfitting before dock** | Tests, conformance, and hygiene run inside the isolated Berth | Blocking `main` or discovering broken builds at merge |
+| **Pull from verification** | Hard `max_wip` cap + optional external `wip_check_command` | Launching 20 parallel agents into a parked review backlog |
+| **Independent class survey** | `verifier.family != builder.family` pinned to the exact 40-char commit SHA | Self-grading drift and stale approvals |
+| **Where steel stops** | **Scrap-and-Rebrief Cap** (`max_revise`) discards messy berths and logs a Lesson | Nursing a drifting diff instead of tightening the brief |
+
+---
+
+## 30,000ft Architecture
+
+Every layer speaks one unified vocabulary. Your own environment plugs its concrete tools, models, and runtime backends into these agnostic slots:
+
+<p align="center">
+  <img src="docs/assets/ship-yard-architecture.svg" alt="Ship Yard 30,000ft Recursive Architecture: Harbor Intake, Bridge, Radar, Meta-Shipyard, Domain Shipyards, Autonomous Ships, and Hardened Waterfront" width="100%">
+</p>
+
+- **Layer 3 — Meta-Shipyard (`bin/sy`)**: Runs Formulas through the 5 hard gates, routes Crew & Advisor adapters, commits receipts/Lessons to the Logbook, and graduates new engines through Drydock & Skunkworks.
+- **Layer 2 — Domain Shipyards**: Composed `pack.v1` blueprints (software engineering, growth/SEO, media/content, operations, or customer-deployed shipyards) with privacy-fenced Logbook banks.
+- **Layer 1 — Autonomous Ships**: Deployed edge units sailing on the Open Ocean, reporting telemetry upward to Radar and writing receipts to their Logbook.
+- **Hardened Waterfront**: Separates the trusted control plane from untrusted Crew sandboxes, with pluggable Berth backends (`git worktree` today; container and cluster job backends pluggable behind the same contract).
+
+---
+
+## Closed-Loop Voyage
+
+Every `sy sling` run executes the exact same fail-closed voyage — including self-bootstrapped voyages against this repository itself:
+
+<p align="center">
+  <img src="docs/assets/ship-yard-voyage.svg" alt="Ship Yard v0.3 Closed-Loop Voyage: Sense/Intake, Gate Check, Zone Berth, Pre-Outfit, Class Survey, The Dock, Closeout, Repair Loop with Advisor, and Scrap-and-Rebrief Cap" width="100%">
+</p>
+
+---
+
+## The Five Hard Fail-Closed Gates
+
+All five gates are enforced deterministically in [`shipyard/gates.py`](shipyard/gates.py) and [`shipyard/engine.py`](shipyard/engine.py):
+
+| Gate | Default Enforcement | Fail-Closed Behavior |
+|---|---|---|
+| **1. Material Readiness** | Required on `check` and `sling` | Blocks launch if packet fields, objective, target files, or pre-outfit commands are missing or malformed. |
+| **2. Pull-from-Verification WIP Cap** | `max_wip = 2` (+ optional `wip_check_command`) | Blocks new dispatches when open work exceeds verification capacity. |
+| **3. Spec-Digest Lock** | SHA-256 of packet frozen at launch | Aborts immediately if the Order mutates mid-voyage (separate change orders from execution runs). |
+| **4. Pre-Outfit & Zone Scope** | Runs all `pre_outfit` commands in isolated Berth | Rejects unclean worktrees, failing checks, or edits outside `zone_paths` / `target_files` before Verifier wakes. |
+| **5. Cross-Family Class Survey + Scrap Cap** | `verifier.family != builder.family`, `max_revise = 2` | Requires unambiguous `OPERATOR_VERDICT: ACCEPT` + exact 40-char `REVIEWED_COMMIT == HEAD`; scraps the berth and logs a Lesson if rounds exceed `max_revise`. |
+
+Overrides (`--force --force-reason "..."`) are audited into `forced_overrides` inside the run receipt and Logbook — silent bypasses are never permitted.
+
+---
+
+## Pluggable Crew & Advisor
+
+Ship Yard is completely harness- and vendor-agnostic. Point `[adapters.builder]`, `[adapters.verifier]`, and optional `[adapters.advisor]` at **any** CLI coding agent, custom wrapper script, or local model runner that reads `SY_*` environment variables:
+
+```toml
+[yard]
+name = "my-shipyard"
+base_branch = "main"
+
+[gates]
+max_wip = 2
+max_revise = 2
+enforce_zone_scope = true
+
+[adapters.builder]
+# Any coding agent CLI or wrapper script (Family A)
+command = ["python3", "adapters/builder_agent.py"]
+family = "family-a"
+
+[adapters.verifier]
+# Independent read-only surveyor from a different model family (Family B != A)
+command = ["python3", "adapters/verifier_agent.py"]
+family = "family-b"
+
+[adapters.advisor]
+# Optional frontier strategist: silent on Round 0, wakes read-only on Round >= 1.
+# Runs outside the worktree (cwd = run_dir) and fails closed if the worktree changes.
+name = "strategist"
+family = "family-c"
+command = ["python3", "adapters/advisor_agent.py"]
+timeout_s = 300
+
+[dock]
+pr_command = ["python3", "adapters/open_pr.py"]
+merge_command = []
+```
+
+**Why the Advisor pattern matters:** On clean first-pass tasks (Round 0), `[adapters.advisor]` never runs — zero extra latency or token burn. If Pre-Outfit fails or the Verifier returns `REVISE`, the Advisor wakes once with the failing diff and feedback, emits bounded tactical guidance for the Builder, and is strictly verified not to have mutated a single byte of the worktree.
+
+---
+
+## Airgapped Radar
+
+`sy radar scan` ([`shipyard/radar.py`](shipyard/radar.py)) continuously matches external CVE, security, drift, or opportunity feeds (JSON, Atom, or RSS) against your fleet [`examples/inventory.json`](examples/inventory.json) — while treating every incoming byte as **untrusted input**:
+
+```bash
+bin/sy radar scan \
+  --feed examples/feeds/sample-advisories.json \
+  --inventory examples/inventory.json \
+  --emit-orders-dir .shipyard/orders \
+  --json
+```
+
+- **Strict transport & filesystem guards:** Local files opened with `O_NOFOLLOW`; HTTP(S) feeds restricted to loopback unless `--allow-remote` is explicitly passed; redirects and non-HTTP(S) schemes rejected; hostile signal IDs sanitized against path traversal and TOML injection.
+- **Tiered emission:** Low/medium-risk matches (`Tier 1–2`) emit ready-to-validate Order TOMLs; high-risk infrastructure matches (`Tier 3`) emit **read-only `.drydock-brief.json` briefs** for human approval — Radar never deploys, spends money, or touches production credentials.
+
+---
+
+## The Eight Public Primitives
+
+The standard stays intentionally small. Every primitive maps directly to one JSON Schema in [`spec/schemas/`](spec/schemas/) beside a validated example in [`examples/`](examples/):
+
+| # | Contract | Role | Schema | Example |
+|---|---|---|---|---|
+| 1 | `node.v1` | Ship Yard identity, tier, and recursive hierarchy | [`node.v1.schema.json`](spec/schemas/node.v1.schema.json) | [`node.json`](examples/node.json) |
+| 2 | `pack.v1` | Portable blueprint for a Ship or Domain Shipyard | [`pack.v1.schema.json`](spec/schemas/pack.v1.schema.json) | [`pack.json`](examples/pack.json) |
+| 3 | `radar.v1` | Untrusted signal sensing, severity, and fleet match | [`radar.v1.schema.json`](spec/schemas/radar.v1.schema.json) | [`radar.json`](examples/radar.json) |
+| 4 | `task-packet.v1` | Durable `tsk_` Order identity, zone, and claim | [`task-packet.v1.schema.json`](spec/schemas/task-packet.v1.schema.json) | [`task-packet.json`](examples/task-packet.json) |
+| 5 | `formula.v1` | Repeatable multi-step DAG with progress & `$` economics | [`formula.v1.schema.json`](spec/schemas/formula.v1.schema.json) | [`formula.json`](examples/formula.json) |
+| 6 | `memory.v1` | 4-layer Logbook (`lite`/`hybrid`/`full`), admission & Lessons | [`memory.v1.schema.json`](spec/schemas/memory.v1.schema.json) | [`memory.json`](examples/memory.json) |
+| 7 | `gates.v1` | Fail-closed Drydock review, spend, and promotion policy | [`gates.v1.schema.json`](spec/schemas/gates.v1.schema.json) | [`gates.json`](examples/gates.json) |
+| 8 | `projection.v1` | Read-only Bridge snapshot with zero mutation authority | [`projection.v1.schema.json`](spec/schemas/projection.v1.schema.json) | [`projection.json`](examples/projection.json) |
+
+---
+
+## CLI Reference
+
+Run via `./bin/sy` (zero install) or `sy` (after `pip install -e .`):
+
+| Command | Description |
+|---|---|
+| `sy init [--config PATH] [--force]` | Scaffold `shipyard.toml` and initialize `.shipyard/` state. |
+| `sy check --packet FILE [--config PATH] [--json]` | Run Material Readiness, WIP cap, and family checks without executing adapters. |
+| `sy sling --packet FILE [--dock local\|pr\|merge] [--dry-run] [--keep-worktree] [--json]` | Execute the closed-loop Formula (alias: `sy run`). Supports `--force --force-reason "..."` with full audit logging. |
+| `sy status [--limit N] [--config PATH] [--json]` | Emit current Yard status and latest `projection.v1` Bridge snapshot. |
+| `sy radar scan --feed URI_OR_PATH --inventory FILE [--emit-orders-dir DIR] [--allow-remote] [--json]` | Match bounded JSON/Atom/RSS feeds against inventory; emit Tier 1–2 Orders or Tier 3 Drydock briefs. |
+| `sy logbook list [--scope S] [--kind K] [--limit N] [--json]` | List admitted Logbook entries (`fact`, `receipt`, `lesson`, `quarantine`). |
+| `sy logbook search QUERY [--scope S] [--limit N] [--json]` | Search Logbook entries using SQLite FTS/token lookup. |
+| `sy logbook stats [--json]` | Show Logbook counts by kind and scope. |
+| `sy logbook commit --scope S --kind K --idempotency-key KEY --content TEXT [--json]` | Idempotently commit a structured fact, receipt, lesson, or quarantine record. |
+
+---
+
+## Conformance, Drydock & Skunkworks
+
+Any alternative implementation in [`skunkworks/`](skunkworks/README.md) proves compatibility by passing all three repository checks:
+
+```bash
+# 1. Strict JSON schema conformance across all examples and live contracts
 python3 conformance/run_conformance.py --strict
+
+# 2. Public hygiene gate (zero secrets, credentials, or local filesystem paths)
 python3 conformance/check_hygiene.py
+
+# 3. Full unit & end-to-end CLI test suite (stdlib unittest)
 python3 -m unittest discover -s tests -p "test_*.py" -v
 ```
 
-Radar matches bounded local feeds to an inventory and treats every signal as
-untrusted input:
+A ready-to-use CI workflow template lives in [`conformance/ci.workflow.yml`](conformance/ci.workflow.yml).
 
-```sh
-sy radar scan --feed examples/feeds/sample-advisories.json \
-  --inventory examples/inventory.json --emit-orders-dir .shipyard/orders --json
-```
+---
 
-HTTP(S) feeds must be loopback unless `--allow-remote` is explicitly supplied;
-redirects and other URL schemes are rejected. An optional `[adapters.advisor]`
-runs only before a revision-round Builder, never on a successful Round 0, and
-is fail-closed if it changes the worktree.
+## Documentation & Reading Order
 
-The schemas and contract composition live in [`spec/`](spec/). Start with the
-founding argument in [`MANIFESTO.md`](MANIFESTO.md), then use the
-[Ship Yard Guide](guide/README.md). Agents can use [`llms.txt`](llms.txt) as
-the compact index. CI is templated in
-[`conformance/ci.workflow.yml`](conformance/ci.workflow.yml).
+| Surface | Path | Purpose |
+|---|---|---|
+| **Manifesto** | [`MANIFESTO.md`](MANIFESTO.md) | Why Ship Yard exists and the six founding principles. |
+| **Guide Index** | [`guide/README.md`](guide/README.md) | Structured operator & builder handbook: |
+| | [`guide/01-beyond-software-factories.md`](guide/01-beyond-software-factories.md) | From coding agents and software factories to autonomous Ships. |
+| | [`guide/02-four-layer-memory-and-honest-benchmarks.md`](guide/02-four-layer-memory-and-honest-benchmarks.md) | Four-layer Logbook design, admission control, and retrieval hygiene. |
+| | [`guide/03-drydock-and-skunkworks.md`](guide/03-drydock-and-skunkworks.md) | Canary promotion, shallow forks, and competing engine benchmarks. |
+| | [`guide/04-constraint-management-and-real-shipyard-ops.md`](guide/04-constraint-management-and-real-shipyard-ops.md) | Naval constraint management translated to multi-agent engineering. |
+| **Contracts** | [`spec/overview.md`](spec/overview.md) | How the eight JSON schemas compose end-to-end. |
+| **Examples** | [`examples/`](examples/) | Validated schema fixtures, `shipyard.toml`, sample Orders, Packs, and Radar feeds. |
+| **Agent Index** | [`llms.txt`](llms.txt) & [`AGENTS.md`](AGENTS.md) | Compact entrypoint and contributor rules for coding agents. |
+| **Skunkworks** | [`skunkworks/README.md`](skunkworks/README.md) | Experimental engines, pluggable Berths, and Bridge renderers competing against the Conformance Suite. |
 
-To understand a contract, read its schema beside its example. To launch a new
-Ship, make it pass the Conformance Suite, measure it in Skunkworks, and
-promote it through Drydock.
+---
+
+<p align="center">
+  MIT Licensed · Stewarded by <a href="https://futr.work">futr.work</a> · Built for teams and agents that ship past <code>git merge</code>.
+</p>

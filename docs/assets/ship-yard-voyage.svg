@@ -1,0 +1,82 @@
+<svg viewBox="0 0 1060 325" width="1060" height="325" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Ship Yard v0.3 Closed-Loop Voyage">
+  <defs>
+    <marker id="w-arr" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#38bdf8" />
+    </marker>
+    <marker id="w-warn" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#fbbf24" />
+    </marker>
+    <marker id="w-err" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#f87171" />
+    </marker>
+    <marker id="w-ok" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#34d399" />
+    </marker>
+  </defs>
+
+  <rect x="0" y="0" width="1060" height="325" rx="14" fill="#070f1d" stroke="#1e3150" stroke-width="1.5" />
+
+  <rect x="14" y="28" width="128" height="74" rx="10" fill="#122b29" stroke="#34d399" stroke-width="1.6" />
+  <text x="24" y="49" fill="#6ee7b7" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10.5" font-weight="bold">0. SENSE / INTAKE</text>
+  <text x="24" y="67" fill="#f8fafc" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, sans-serif" font-size="12.5" font-weight="bold">Radar &amp; Door</text>
+  <text x="24" y="84" fill="#a7f3d0" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, sans-serif" font-size="10.5">T1-2 Order / T3 Brief</text>
+
+  <rect x="164" y="28" width="130" height="74" rx="10" fill="#142542" stroke="#38bdf8" stroke-width="1.6" />
+  <text x="174" y="49" fill="#38bdf8" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10.5" font-weight="bold">1. GATE CHECK</text>
+  <text x="174" y="67" fill="#f8fafc" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, sans-serif" font-size="12.5" font-weight="bold">Material + WIP</text>
+  <text x="174" y="84" fill="#93a8c8" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, sans-serif" font-size="10.5">SHA lock &amp; Governor</text>
+
+  <rect x="316" y="28" width="134" height="74" rx="10" fill="#142542" stroke="#38bdf8" stroke-width="1.6" />
+  <text x="326" y="49" fill="#38bdf8" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10.5" font-weight="bold">2. ZONE BERTH</text>
+  <text x="326" y="67" fill="#f8fafc" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, sans-serif" font-size="12.5" font-weight="bold">Builder Crew</text>
+  <text x="326" y="84" fill="#93a8c8" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, sans-serif" font-size="10.5">Family A edits zone</text>
+
+  <rect x="472" y="28" width="130" height="74" rx="10" fill="#142542" stroke="#38bdf8" stroke-width="1.6" />
+  <text x="482" y="49" fill="#38bdf8" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10.5" font-weight="bold">3. PRE-OUTFIT</text>
+  <text x="482" y="67" fill="#f8fafc" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, sans-serif" font-size="12.5" font-weight="bold">Tests + Hygiene</text>
+  <text x="482" y="84" fill="#93a8c8" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, sans-serif" font-size="10.5">Zone &amp; clean check</text>
+
+  <rect x="624" y="28" width="140" height="74" rx="10" fill="#142542" stroke="#818cf8" stroke-width="1.8" />
+  <text x="634" y="49" fill="#c7d2fe" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10.5" font-weight="bold">4. CLASS SURVEY</text>
+  <text x="634" y="67" fill="#f8fafc" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, sans-serif" font-size="12.5" font-weight="bold">Verifier Crew</text>
+  <text x="634" y="84" fill="#93a8c8" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, sans-serif" font-size="10.5">Family B != A · HEAD</text>
+
+  <rect x="786" y="28" width="122" height="74" rx="10" fill="#122b29" stroke="#34d399" stroke-width="1.8" />
+  <text x="796" y="49" fill="#6ee7b7" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10.5" font-weight="bold">5. THE DOCK</text>
+  <text x="796" y="67" fill="#f8fafc" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, sans-serif" font-size="12.5" font-weight="bold">PR / Merge</text>
+  <text x="796" y="84" fill="#a7f3d0" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, sans-serif" font-size="10.5">Only on ACCEPT</text>
+
+  <rect x="928" y="28" width="118" height="74" rx="10" fill="#122b29" stroke="#34d399" stroke-width="1.6" />
+  <text x="938" y="49" fill="#6ee7b7" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10.5" font-weight="bold">6. CLOSEOUT</text>
+  <text x="938" y="67" fill="#f8fafc" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, sans-serif" font-size="12.5" font-weight="bold">Logbook+Bridge</text>
+  <text x="938" y="84" fill="#a7f3d0" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, sans-serif" font-size="10.5">Prune &amp; chart</text>
+
+  <line x1="142" y1="65" x2="164" y2="65" stroke="#34d399" stroke-width="2" marker-end="url(#w-ok)" />
+  <line x1="294" y1="65" x2="316" y2="65" stroke="#38bdf8" stroke-width="2" marker-end="url(#w-arr)" />
+  <line x1="450" y1="65" x2="472" y2="65" stroke="#38bdf8" stroke-width="2" marker-end="url(#w-arr)" />
+  <line x1="602" y1="65" x2="624" y2="65" stroke="#38bdf8" stroke-width="2" marker-end="url(#w-arr)" />
+  <line x1="764" y1="65" x2="786" y2="65" stroke="#34d399" stroke-width="2" marker-end="url(#w-ok)" />
+  <line x1="908" y1="65" x2="928" y2="65" stroke="#34d399" stroke-width="2" marker-end="url(#w-ok)" />
+
+  <rect x="366" y="148" width="318" height="64" rx="10" fill="#292011" stroke="#fbbf24" stroke-width="1.8" />
+  <text x="380" y="169" fill="#fcd34d" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11" font-weight="bold">REPAIR LOOP + [adapters.advisor] (LIVE v0.3)</text>
+  <text x="380" y="187" fill="#fef3c7" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, sans-serif" font-size="12">Silent on Round 0 · Wakes on Round &gt;= 1 outside berth</text>
+  <text x="380" y="203" fill="#fde68a" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10.5">Receives diff + feedback · fail-closed if berth touched</text>
+
+  <path d="M 537 102 L 537 148" stroke="#fbbf24" stroke-width="1.8" fill="none" marker-end="url(#w-warn)" />
+  <path d="M 694 102 L 694 180 L 684 180" stroke="#fbbf24" stroke-width="1.8" fill="none" marker-end="url(#w-warn)" />
+  <path d="M 366 180 L 352 180 L 352 102" stroke="#fbbf24" stroke-width="1.8" fill="none" marker-end="url(#w-warn)" />
+
+  <rect x="14" y="238" width="316" height="66" rx="10" fill="#251a12" stroke="#fbbf24" stroke-width="1.5" stroke-dasharray="5 3" />
+  <text x="28" y="259" fill="#fcd34d" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10.5" font-weight="bold">TIER 3 DRYDOCK BRIEF / PRE-LAUNCH BLOCK</text>
+  <text x="28" y="277" fill="#fef3c7" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, sans-serif" font-size="11.5">High-risk infra signals emit read-only Drydock briefs only.</text>
+  <text x="28" y="293" fill="#fde68a" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, sans-serif" font-size="11.5">WIP cap / spec drift / same family fail closed cleanly.</text>
+  <path d="M 78 102 L 78 238" stroke="#fbbf24" stroke-width="1.6" stroke-dasharray="4 3" fill="none" marker-end="url(#w-warn)" />
+  <path d="M 229 102 L 229 238" stroke="#f87171" stroke-width="1.6" stroke-dasharray="4 3" fill="none" marker-end="url(#w-err)" />
+
+  <rect x="656" y="238" width="390" height="66" rx="10" fill="#2c1218" stroke="#f87171" stroke-width="1.6" />
+  <text x="670" y="259" fill="#fca5a5" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10.5" font-weight="bold">SCRAP-AND-REBRIEF CAP (WHERE STEEL METAPHOR STOPS)</text>
+  <text x="670" y="277" fill="#fee2e2" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, sans-serif" font-size="12">Rounds &gt; max_revise -&gt; discard messy berth &amp; commit a</text>
+  <text x="670" y="293" fill="#fee2e2" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, sans-serif" font-size="12">Logbook Lesson advising a tighter brief instead of nursing drift.</text>
+  <path d="M 684 194 L 716 194 L 716 238" stroke="#f87171" stroke-width="1.8" fill="none" marker-end="url(#w-err)" />
+</svg>
