@@ -1,6 +1,6 @@
 # Drydock and Skunkworks
 
-Ship Yard must improve without turning sailing Ships into a science project.
+Shipyard must improve without turning sailing Ships into a science project.
 Drydock is the fail-closed control loop. Skunkworks is the proving ground.
 
 ## The safe upgrade path
@@ -22,7 +22,7 @@ the last known-good digest is not self-improving; it is gambling.
 
 Python and TypeScript prototypes are valuable because they move quickly. Rust
 and Go static binaries are valuable because they can be small, portable, and
-easy to operate. Ship Yard does not choose winners by taste. The contract is
+easy to operate. Shipyard does not choose winners by taste. The contract is
 the same; the Conformance Suite and real benchmarks decide.
 
 That is why Skunkworks is first-class. Freeze the contract, then let

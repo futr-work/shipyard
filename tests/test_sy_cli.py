@@ -1,4 +1,4 @@
-"""Integration coverage for the stdlib-only Ship Yard Formula CLI."""
+"""Integration coverage for the stdlib-only Shipyard Formula CLI."""
 
 from __future__ import annotations
 

@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://futr.work/ship-yard/spec/schemas/radar.v1.schema.json",
-  "title": "Ship Yard Radar v1",
+  "$id": "https://futr.work/shipyard/spec/schemas/radar.v1.schema.json",
+  "title": "Shipyard Radar v1",
   "type": "object",
   "required": ["signal_id", "source_kind", "observed_at", "score", "multiplier", "severity", "summary", "target_node_id", "suggested_formula", "untrusted_data"],
   "properties": {

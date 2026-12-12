@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://futr.work/ship-yard/spec/schemas/formula.v1.schema.json",
-  "title": "Ship Yard Formula v1",
+  "$id": "https://futr.work/shipyard/spec/schemas/formula.v1.schema.json",
+  "title": "Shipyard Formula v1",
   "type": "object",
   "required": ["formula_id", "version", "steps"],
   "properties": {

@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://futr.work/ship-yard/spec/schemas/task-packet.v1.schema.json",
-  "title": "Ship Yard Task Packet v1",
+  "$id": "https://futr.work/shipyard/spec/schemas/task-packet.v1.schema.json",
+  "title": "Shipyard Task Packet v1",
   "type": "object",
   "required": ["task_id", "origin_door", "capture_sha256", "classification", "claim", "target_node_id", "artifact_digest"],
   "properties": {

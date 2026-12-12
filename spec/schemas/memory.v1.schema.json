@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://futr.work/ship-yard/spec/schemas/memory.v1.schema.json",
-  "title": "Ship Yard Memory v1",
+  "$id": "https://futr.work/shipyard/spec/schemas/memory.v1.schema.json",
+  "title": "Shipyard Memory v1",
   "type": "object",
   "required": ["record_id", "idempotency_key", "profile", "scope", "kind", "provenance_sha256", "created_at", "ttl_seconds", "content", "privacy_fence"],
   "properties": {
