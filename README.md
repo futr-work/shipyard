@@ -311,7 +311,7 @@ python3 conformance/check_hygiene.py
 python3 -m unittest discover -s tests -p "test_*.py" -v
 ```
 
-A ready-to-use CI workflow template lives in [`conformance/ci.workflow.yml`](conformance/ci.workflow.yml).
+The CI workflow lives in [`.github/workflows/ci.yml`](.github/workflows/ci.yml); adapter subprocesses run with a scrubbed environment (allowlist only, ambient tokens are dropped).
 
 ---
 
