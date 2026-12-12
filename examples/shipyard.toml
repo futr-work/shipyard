@@ -11,6 +11,8 @@ zone_paths = []
 
 [adapters.builder]
 # Replace with a local executable that accepts SY_* environment variables.
+# Use ABSOLUTE paths: adapters run with cwd set to the run worktree, so a relative script path will not be found.
+# Adapters get a scrubbed environment; list extra variable names to pass through with env_allow = ["MY_API_KEY"].
 command = ["python3", "builder.py"]
 family = "builder"
 
