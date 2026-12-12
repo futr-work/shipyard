@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Dependency-free conformance checks for Ship Yard v1 documents."""
+"""Dependency-free conformance checks for Shipyard v1 documents."""
 import argparse, json, math, os, re, stat, sys
 from pathlib import Path
 

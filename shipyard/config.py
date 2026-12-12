@@ -1,4 +1,4 @@
-"""Configuration loading and validation for the Ship Yard CLI."""
+"""Configuration loading and validation for the Shipyard CLI."""
 
 from __future__ import annotations
 
@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import Any
 
 DEFAULT_CONFIG: dict[str, Any] = {
-    "yard": {"name": "ship-yard", "base_branch": "main"},
+    "yard": {"name": "shipyard", "base_branch": "main"},
     "gates": {
         "max_wip": 2,
         "max_revise": 2,
@@ -133,7 +133,7 @@ def load_config(path: str | Path = "shipyard.toml", *, allow_default: bool = Tru
 def render_default_config() -> str:
     """Return a documented starter configuration."""
     return """[yard]
-name = "ship-yard"
+name = "shipyard"
 base_branch = "main"
 
 [gates]

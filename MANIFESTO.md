@@ -1,11 +1,11 @@
-# The Ship Yard Manifesto
+# The Shipyard Manifesto
 
 ## The three-step arc
 
 1. An interactive session is a faster pair of hands.
 2. A software factory turns intent into production code at machine speed —
    but stops at `git merge`.
-3. Ship Yard builds autonomous systems that launch, operate, measure, heal,
+3. Shipyard builds autonomous systems that launch, operate, measure, heal,
    and learn. It is a shipyard that builds shipyards — and the ships.
 
 That is the jump. A merged change is an event, not an operating system.
@@ -13,7 +13,7 @@ That is the jump. A merged change is an event, not an operating system.
 ## The new shape of software
 
 Ships are deployed, lightweight, $0-idle autonomous units: clean API/MCP
-backends that sail without dragging the Ship Yard behind them. The Bridge is
+backends that sail without dragging the Shipyard behind them. The Bridge is
 thin check-in glass — read-only, honest, and useful when a human needs to see
 what is happening. The connective tissue is governed by contracts, Orders &
 Formulas, receipts, and scoped keys.
@@ -28,11 +28,11 @@ becomes authority by accident.
 
 ### 1. Ships sail light
 
-Builders and Ships have different jobs. The Ship Yard can compile, test,
+Builders and Ships have different jobs. The Shipyard can compile, test,
 compare, and inspect; a Ship carries only the authority it needs, operates at
 $0 idle, and sails on its own. The builder does not quietly become the Ship.
 
-### 2. A Ship Yard can stamp the next Ship Yard
+### 2. A Shipyard can stamp the next Shipyard
 
 Recursion is the scale strategy. A Pack carries the contracts, Orders &
 Formulas, gates, Logbook policy, and receipts needed to stamp out a Ship or an
@@ -67,9 +67,9 @@ compete with Rust and Go static binaries on conformance and real benchmarks.
 Promote only through Drydock, with a canary, an atomic cutover, and a tested
 rollback.
 
-## Build the Ship Yard
+## Build the Shipyard
 
-Ship Yard is deliberately vendor-, domain-, and runtime-agnostic. It gives
+Shipyard is deliberately vendor-, domain-, and runtime-agnostic. It gives
 builders a small public kernel: eight contracts, portable Packs, Radar,
 Orders & Formulas, Logbook memory, Drydock gates, receipts, and conformance.
 

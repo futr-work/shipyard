@@ -1,4 +1,4 @@
-# The Ship Yard Guide
+# The Shipyard Guide
 
 This is the working guide for building Ships that keep sailing after the
 merge. It starts with the founding essays, then grows into a practical manual
@@ -9,7 +9,7 @@ evaluation.
 
 - [Beyond Software Factories](01-beyond-software-factories.md) — the jump from
   shipping code to launching and compounding Ships.
-- Roadmap: recursive Ship Yard design, Bridge check-ins, and the economics of
+- Roadmap: recursive Shipyard design, Bridge check-ins, and the economics of
   a $0-idle Ship.
 
 ## 02 / Logbook & Honest Benchmarks
@@ -27,6 +27,6 @@ evaluation.
 
 ## 04 / Constraint Management & Real Shipyard Ops
 
-- [Constraint Management and Real Shipyard Ops](04-constraint-management-and-real-shipyard-ops.md) — naval shipyard controls translated into bounded, verifiable Ship Yard operations.
+- [Constraint Management and Real Shipyard Ops](04-constraint-management-and-real-shipyard-ops.md) — naval shipyard controls translated into bounded, verifiable Shipyard operations.
 - Roadmap: conformance-first comparisons, weak-LLM retrieval scoring, and
   honest Ship benchmarks.

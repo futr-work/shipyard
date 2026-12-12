@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://futr.work/ship-yard/spec/schemas/gates.v1.schema.json",
-  "title": "Ship Yard Gates v1",
+  "$id": "https://futr.work/shipyard/spec/schemas/gates.v1.schema.json",
+  "title": "Shipyard Gates v1",
   "type": "object",
   "required": ["untrusted_input_airgap", "require_cross_family_verification", "producer_family", "verifier_family", "reviewed_commit_sha", "human_gates", "max_daily_cost_usd", "drydock"],
   "properties": {

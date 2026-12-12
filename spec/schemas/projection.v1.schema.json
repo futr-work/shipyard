@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://futr.work/ship-yard/spec/schemas/projection.v1.schema.json",
-  "title": "Ship Yard Projection v1",
+  "$id": "https://futr.work/shipyard/spec/schemas/projection.v1.schema.json",
+  "title": "Shipyard Projection v1",
   "type": "object",
   "required": ["schema_version", "observed_at", "spaces", "entities", "conduits", "pulses", "coverage"],
   "properties": {

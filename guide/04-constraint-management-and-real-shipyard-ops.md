@@ -3,13 +3,13 @@
 Agentic engineering fails where shipyards fail. The hard part is rarely raw
 code generation—the welding. The hard part is integrating blocks, verifying
 that they fit, and preventing half-finished blocks from piling up in the
-dock. A Ship Yard treats those constraints as operating rules, not as hopeful
+dock. A Shipyard treats those constraints as operating rules, not as hopeful
 instructions in a prompt.
 
 The naval shipyard is a useful model because it is an operating system for
 physical dependencies. It assigns work to zones, checks material before work
 starts, measures dimensions, limits work in progress, and pulls the next
-block only when verification has room. Ship Yard translates those mechanics
+block only when verification has room. Shipyard translates those mechanics
 into Ships, Packs, Orders, Formulas, Drydock, Logbook, Bridge, and Skunkworks.
 The metaphor stops where steel and software differ; the controls remain useful
 because they make uncertainty visible and bounded.
@@ -19,7 +19,7 @@ because they make uncertainty visible and bounded.
 ### 1. Build by Zone, not Layer
 
 A naval block is owned by a zone: a bounded slice with clear interfaces to
-neighboring blocks. A Ship Yard Order should do the same. Its target zone is a
+neighboring blocks. A Shipyard Order should do the same. Its target zone is a
 small set of files and contracts, with one owner, one acceptance boundary, and
 one reviewable outcome. Vertical slices reduce merge collisions because a
 builder completes a useful path through the system instead of scattering
@@ -33,7 +33,7 @@ are active without pretending that a larger task is more progress.
 ### 2. Pre-Outfit Before the Dock
 
 A shipyard outfits a block with the equipment and checks it needs before the
-block reaches the main dock. Ship Yard does this in an isolated worktree. The
+block reaches the main dock. Shipyard does this in an isolated worktree. The
 builder makes a committed change there; the pre-outfit commands run there;
 only a clean, verified result proceeds toward the release dock.
 
@@ -58,7 +58,7 @@ where the contract permits one.
 
 ### 4. Dimensional Control
 
-Shipyards scan steel against drawings. Ship Yard scans data against JSON
+Shipyards scan steel against drawings. Shipyard scans data against JSON
 Schemas, typed contracts, golden fixtures, and conformance suites. A schema
 checks shape; typed boundaries check meaning; golden fixtures preserve known
 good examples; the Conformance Suite checks that each implementation still
@@ -74,7 +74,7 @@ not unusual operating conditions.
 
 A naval yard pulls a block into the next stage when inspection has capacity.
 It does not push more work into a queue merely because a builder is available.
-Ship Yard therefore caps WIP and paces Orders to verification bandwidth. A
+Shipyard therefore caps WIP and paces Orders to verification bandwidth. A
 Formula advances through its gates only after evidence arrives: a clean
 commit, pre-outfit results, zone compliance, an independent review, and a
 receipt.
@@ -85,7 +85,7 @@ make that inventory and its exact state legible.
 
 ## Operating and management controls
 
-| Yard control | Ship Yard translation |
+| Yard control | Shipyard translation |
 | --- | --- |
 | Work packaging | A Pack defines reusable structure; an Order names one bounded zone; a Formula makes the route and handoffs explicit. |
 | Earned physical progress | Count merged, verified commits and passing evaluations—not tokens burned, prompts issued, or lines generated. |
@@ -118,7 +118,7 @@ Four familiar traps appear when a yard grows faster than its controls.
 ## Where the metaphor stops: Scrap-and-Rebrief
 
 Steel is heavy and difficult to reverse. Code is cheap to branch, diff, and
-discard. Ship Yard should use that difference deliberately. When a messy
+discard. Shipyard should use that difference deliberately. When a messy
 attempt has consumed its revision allowance or lost its contract boundary,
 the Scrap-and-Rebrief cap discards the attempt rather than preserving sunk
 cost as more inventory.
@@ -149,6 +149,6 @@ visible in the command path:
    forced WIP decision carries an explicit reason rather than silently
    bypassing the gate.
 
-The command is small because the discipline is explicit. Ship Yard does not
+The command is small because the discipline is explicit. Shipyard does not
 try to make prompts magical. It makes dispatch, integration, verification,
 and learning observable enough that autonomous Ships can keep sailing.

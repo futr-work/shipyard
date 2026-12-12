@@ -1,4 +1,4 @@
-<svg viewBox="0 0 1060 325" width="1060" height="325" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Ship Yard v0.3 Closed-Loop Voyage">
+<svg viewBox="0 0 1060 325" width="1060" height="325" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Shipyard v0.3 Closed-Loop Voyage">
   <defs>
     <marker id="w-arr" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
       <path d="M 0 1 L 10 5 L 0 9 z" fill="#38bdf8" />

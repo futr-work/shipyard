@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://futr.work/ship-yard/spec/schemas/pack.v1.schema.json",
-  "title": "Ship Yard Pack v1",
+  "$id": "https://futr.work/shipyard/spec/schemas/pack.v1.schema.json",
+  "title": "Shipyard Pack v1",
   "type": "object",
   "required": ["id", "version", "node_kind", "required_capabilities", "domain_assets", "formulas", "runtime_profile"],
   "properties": {

@@ -1,12 +1,12 @@
 <div align="center">
 
-<img src="docs/assets/ship-yard-hero-banner.svg" alt="Ship Yard — Build Shipyards. Launch Autonomous Ships. Chart Courses to Revenue." width="100%">
+<img src="docs/assets/shipyard-hero-banner.svg" alt="Shipyard — Build Shipyards. Launch Autonomous Ships. Chart Courses to Revenue." width="100%">
 
 <br/>
 
 **The open standard and runnable Formula CLI for building shipyards — and launching, verifying, healing, and compounding autonomous Ships.**
 
-<sub>Software factories stop at <code>git merge</code>. Ship Yard freezes the contracts, fail-closed gates, cross-family verification, airgapped Radar, and Logbook memory so any coding agent crew can build and scale recursive autonomous systems.</sub>
+<sub>Software factories stop at <code>git merge</code>. Shipyard freezes the contracts, fail-closed gates, cross-family verification, airgapped Radar, and Logbook memory so any coding agent crew can build and scale recursive autonomous systems.</sub>
 
 <p>
   <a href="pyproject.toml"><img src="https://img.shields.io/badge/version-v0.3.0-38bdf8?style=flat-square" alt="Version v0.3.0"></a>
@@ -19,7 +19,7 @@
 
 <p>
   <a href="#get-it-running">Quickstart</a> ·
-  <a href="#why-ship-yard">Why Ship Yard</a> ·
+  <a href="#why-shipyard">Why Shipyard</a> ·
   <a href="#30000ft-architecture">Architecture</a> ·
   <a href="#closed-loop-voyage">Closed-Loop Voyage</a> ·
   <a href="#the-five-hard-fail-closed-gates">Five Hard Gates</a> ·
@@ -34,7 +34,7 @@
 
 ---
 
-> **Agents:** if you were asked to get Ship Yard running or inspect this repository, start with [`llms.txt`](llms.txt) and follow [Get it running](#get-it-running) step by step. You do not need to install third-party Python dependencies (`python3 >= 3.12` stdlib + SQLite3 is everything). You are done when `python3 conformance/run_conformance.py --strict`, `python3 conformance/check_hygiene.py`, and `bin/sy check --packet examples/packets/sample-order.toml --json` all exit `0`.
+> **Agents:** if you were asked to get Shipyard running or inspect this repository, start with [`llms.txt`](llms.txt) and follow [Get it running](#get-it-running) step by step. You do not need to install third-party Python dependencies (`python3 >= 3.12` stdlib + SQLite3 is everything). You are done when `python3 conformance/run_conformance.py --strict`, `python3 conformance/check_hygiene.py`, and `bin/sy check --packet examples/packets/sample-order.toml --json` all exit `0`.
 
 ---
 
@@ -45,14 +45,14 @@ This takes under a minute on macOS or Linux with **Python 3.12+** and **Git** �
 **1. Clone the repository** (and optionally install `sy` on your `PATH`):
 
 ```bash
-git clone https://github.com/futr-work/ship-yard.git
-cd ship-yard
+git clone https://github.com/futr-work/shipyard.git
+cd shipyard
 
 # Optional: expose `sy` globally in your environment, or invoke `./bin/sy` directly
 pip install -e .
 ```
 
-**2. Initialize a Ship Yard configuration** in your repository:
+**2. Initialize a Shipyard configuration** in your repository:
 
 ```bash
 bin/sy init
@@ -101,15 +101,15 @@ bin/sy logbook stats --json
 
 ---
 
-## Why Ship Yard
+## Why Shipyard
 
 ### Three Acts
 
 1. **Coding agents** turn an interactive terminal into a faster pair of hands.
 2. **Software factories** parallelize coding agents to produce code at machine speed — and then stop at `git merge`.
-3. **Ship Yard** builds the shipyard itself as a portable Pack, launches autonomous **Ships**, enforces naval constraint management across isolated Berths, senses drift via airgapped **Radar**, and compounds **Lessons** upward across privacy-fenced Domain Shipyards.
+3. **Shipyard** builds the shipyard itself as a portable Pack, launches autonomous **Ships**, enforces naval constraint management across isolated Berths, senses drift via airgapped **Radar**, and compounds **Lessons** upward across privacy-fenced Domain Shipyards.
 
-Ship Yard stands cleanly on one unified maritime vocabulary: **Ship Yard**, **Ships**, **Packs**, **Harbor Intake**, **Radar**, **Orders & Formulas**, **Governor & Crew**, **Advisor**, **Berths**, **Class Survey**, **Logbook**, **Bridge**, **Drydock**, and **Skunkworks**.
+Shipyard stands cleanly on one unified maritime vocabulary: **Shipyard**, **Ships**, **Packs**, **Harbor Intake**, **Radar**, **Orders & Formulas**, **Governor & Crew**, **Advisor**, **Berths**, **Class Survey**, **Logbook**, **Bridge**, **Drydock**, and **Skunkworks**.
 
 ### The Six Founding Principles
 
@@ -148,9 +148,9 @@ Ship Yard stands cleanly on one unified maritime vocabulary: **Ship Yard**, **Sh
 
 ### Real-World Shipyard Constraint Management
 
-Agentic engineering rarely stalls because agents cannot write code fast enough — it stalls on integration, verification bandwidth, and half-finished work piling up. Ship Yard translates proven naval shipbuilding discipline directly into code (see [`guide/04-constraint-management-and-real-shipyard-ops.md`](guide/04-constraint-management-and-real-shipyard-ops.md)):
+Agentic engineering rarely stalls because agents cannot write code fast enough — it stalls on integration, verification bandwidth, and half-finished work piling up. Shipyard translates proven naval shipbuilding discipline directly into code (see [`guide/04-constraint-management-and-real-shipyard-ops.md`](guide/04-constraint-management-and-real-shipyard-ops.md)):
 
-| Shipyard Habit | Ship Yard Equivalent | What It Prevents |
+| Shipyard Habit | Shipyard Equivalent | What It Prevents |
 |---|---|---|
 | **Work packaging** | Scoped `task-packet.v1` Order (objective, target files, acceptance checks) | Scope sprawl and unrequested refactors |
 | **Build by zone, not layer** | Vertical-slice Berths with optional `enforce_zone_scope = true` | Merge collisions and ambiguous ownership |
@@ -167,7 +167,7 @@ Agentic engineering rarely stalls because agents cannot write code fast enough �
 Every layer speaks one unified vocabulary. Your own environment plugs its concrete tools, models, and runtime backends into these agnostic slots:
 
 <p align="center">
-  <img src="docs/assets/ship-yard-architecture.svg" alt="Ship Yard 30,000ft Recursive Architecture: Harbor Intake, Bridge, Radar, Meta-Shipyard, Domain Shipyards, Autonomous Ships, and Hardened Waterfront" width="100%">
+  <img src="docs/assets/shipyard-architecture.svg" alt="Shipyard 30,000ft Recursive Architecture: Harbor Intake, Bridge, Radar, Meta-Shipyard, Domain Shipyards, Autonomous Ships, and Hardened Waterfront" width="100%">
 </p>
 
 - **Layer 3 — Meta-Shipyard (`bin/sy`)**: Runs Formulas through the 5 hard gates, routes Crew & Advisor adapters, commits receipts/Lessons to the Logbook, and graduates new engines through Drydock & Skunkworks.
@@ -182,7 +182,7 @@ Every layer speaks one unified vocabulary. Your own environment plugs its concre
 Every `sy sling` run executes the exact same fail-closed voyage — including self-bootstrapped voyages against this repository itself:
 
 <p align="center">
-  <img src="docs/assets/ship-yard-voyage.svg" alt="Ship Yard v0.3 Closed-Loop Voyage: Sense/Intake, Gate Check, Zone Berth, Pre-Outfit, Class Survey, The Dock, Closeout, Repair Loop with Advisor, and Scrap-and-Rebrief Cap" width="100%">
+  <img src="docs/assets/shipyard-voyage.svg" alt="Shipyard v0.3 Closed-Loop Voyage: Sense/Intake, Gate Check, Zone Berth, Pre-Outfit, Class Survey, The Dock, Closeout, Repair Loop with Advisor, and Scrap-and-Rebrief Cap" width="100%">
 </p>
 
 ---
@@ -205,7 +205,7 @@ Overrides (`--force --force-reason "..."`) are audited into `forced_overrides` i
 
 ## Pluggable Crew & Advisor
 
-Ship Yard is completely harness- and vendor-agnostic. Point `[adapters.builder]`, `[adapters.verifier]`, and optional `[adapters.advisor]` at **any** CLI coding agent, custom wrapper script, or local model runner that reads `SY_*` environment variables:
+Shipyard is completely harness- and vendor-agnostic. Point `[adapters.builder]`, `[adapters.verifier]`, and optional `[adapters.advisor]` at **any** CLI coding agent, custom wrapper script, or local model runner that reads `SY_*` environment variables:
 
 ```toml
 [yard]
@@ -267,7 +267,7 @@ The standard stays intentionally small. Every primitive maps directly to one JSO
 
 | # | Contract | Role | Schema | Example |
 |---|---|---|---|---|
-| 1 | `node.v1` | Ship Yard identity, tier, and recursive hierarchy | [`node.v1.schema.json`](spec/schemas/node.v1.schema.json) | [`node.json`](examples/node.json) |
+| 1 | `node.v1` | Shipyard identity, tier, and recursive hierarchy | [`node.v1.schema.json`](spec/schemas/node.v1.schema.json) | [`node.json`](examples/node.json) |
 | 2 | `pack.v1` | Portable blueprint for a Ship or Domain Shipyard | [`pack.v1.schema.json`](spec/schemas/pack.v1.schema.json) | [`pack.json`](examples/pack.json) |
 | 3 | `radar.v1` | Untrusted signal sensing, severity, and fleet match | [`radar.v1.schema.json`](spec/schemas/radar.v1.schema.json) | [`radar.json`](examples/radar.json) |
 | 4 | `task-packet.v1` | Durable `tsk_` Order identity, zone, and claim | [`task-packet.v1.schema.json`](spec/schemas/task-packet.v1.schema.json) | [`task-packet.json`](examples/task-packet.json) |
@@ -319,7 +319,7 @@ A ready-to-use CI workflow template lives in [`conformance/ci.workflow.yml`](con
 
 | Surface | Path | Purpose |
 |---|---|---|
-| **Manifesto** | [`MANIFESTO.md`](MANIFESTO.md) | Why Ship Yard exists and the six founding principles. |
+| **Manifesto** | [`MANIFESTO.md`](MANIFESTO.md) | Why Shipyard exists and the six founding principles. |
 | **Guide Index** | [`guide/README.md`](guide/README.md) | Structured operator & builder handbook: |
 | | [`guide/01-beyond-software-factories.md`](guide/01-beyond-software-factories.md) | From coding agents and software factories to autonomous Ships. |
 | | [`guide/02-four-layer-memory-and-honest-benchmarks.md`](guide/02-four-layer-memory-and-honest-benchmarks.md) | Four-layer Logbook design, admission control, and retrieval hygiene. |

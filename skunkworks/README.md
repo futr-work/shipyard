@@ -1,6 +1,6 @@
 # Skunkworks
 
-Skunkworks is the evidence-gated R&D lab for Ship Yard implementations. It is
+Skunkworks is the evidence-gated R&D lab for Shipyard implementations. It is
 where Python and TypeScript velocity compete with Rust and Go static binaries,
 without changing the public contracts.
 
