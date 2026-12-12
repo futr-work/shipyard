@@ -57,6 +57,10 @@ def parser() -> argparse.ArgumentParser:
     export.add_argument("--limit", type=int, default=1000)
     export.add_argument("--observed-at")
     export.add_argument("--json", action="store_true")
+    for name in ("radar", "wake", "course"):
+        cmd = proj_sub.add_parser(name)
+        cmd.add_argument("--limit", type=int, default=1000)
+        cmd.add_argument("--json", action="store_true")
     logbook = sub.add_parser("logbook")
     log_sub = logbook.add_subparsers(dest="log_command", required=True)
     for name in ("list", "search", "stats", "commit"):
@@ -134,7 +138,14 @@ def main(argv: list[str] | None = None) -> int:
         try:
             if args.command == "projection":
                 from .projection import export_projection
-                result = export_projection(book.list_runs(args.limit), args.out, args.observed_at)
+                if args.projection_command == "export":
+                    result = export_projection(book.list_runs(args.limit), args.out, args.observed_at)
+                elif args.projection_command == "radar":
+                    from .projection import radar_records
+                    result = radar_records(book.list_memory(kind="fact", limit=args.limit))
+                else:
+                    from .projection import wake_course
+                    result = wake_course(book.list_runs(args.limit))[args.projection_command]
             elif args.command == "status":
                 from .config import load_config
                 config = load_config(config_path, allow_default=not config_explicit)
