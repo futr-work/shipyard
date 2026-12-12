@@ -17,6 +17,7 @@ spec/schemas/formula.v1.schema.json — repeatable Formula DAG and telemetry con
 spec/schemas/memory.v1.schema.json — Logbook memory, four operations, and admission contract.
 spec/schemas/gates.v1.schema.json — fail-closed Drydock policy and promotion contract.
 spec/schemas/projection.v1.schema.json — read-only Bridge projection contract.
+spec/schemas/wake.v1.schema.json, spec/schemas/course.v1.schema.json — finished / in-flight voyage envelopes.
 examples/formula.json — executable Formula reference.
 examples/formulas/feature-pr.toml — TOML Formula reference.
 examples/gates.json — executable Drydock gates reference.

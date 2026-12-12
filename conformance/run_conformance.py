@@ -4,7 +4,7 @@ import argparse, json, math, os, re, stat, sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-KINDS = ("node", "pack", "radar", "task-packet", "formula", "memory", "gates", "projection")
+KINDS = ("node", "pack", "radar", "task-packet", "formula", "memory", "gates", "projection", "wake", "course")
 MAX_BYTES = 2 * 1024 * 1024
 SCHEMA_URI = "https://json-schema.org/draft/2020-12/schema"
 
@@ -187,6 +187,8 @@ def validate_document(kind, data, spec=None):
             if not _is_num(data.get(field)): errors.append(f"radar: invalid {field}")
     elif kind == "projection":
         if not isinstance(data.get("schema_version"), str) or data.get("schema_version") != "projection.v1": errors.append("projection: invalid schema_version")
+    elif kind in ("wake", "course"):
+        if data.get("schema_version") != kind + ".v1": errors.append(f"{kind}: invalid schema_version")
     return errors
 
 def _validate_formula_toml(path):

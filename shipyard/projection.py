@@ -110,3 +110,9 @@ def wake_course(runs: list[dict[str, Any]]) -> dict[str, list[dict[str, Any]]]:
     ordered = sorted(runs, key=lambda r: (r["created_at"], r["run_id"]))
     def view(r): return {"run_id": r["run_id"], "task_id": r["task_id"], "branch": r["branch"], "status": r["status"], "updated_at": r["updated_at"]}
     return {"wake": [view(r) for r in ordered if r["status"] in TERMINAL], "course": [view(r) for r in ordered if r["status"] not in TERMINAL]}
+
+
+def wake_course_document(kind: str, runs: list[dict[str, Any]], observed_at: str | None = None) -> dict[str, Any]:
+    """Versioned wake.v1 / course.v1 envelope around wake_course() views."""
+    observed = observed_at or datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
+    return {"schema_version": f"{kind}.v1", "observed_at": observed, "voyages": wake_course(runs)[kind]}
