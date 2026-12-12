@@ -98,7 +98,7 @@
   <g transform="translate(306, 74)">
     <rect x="0" y="0" width="332" height="26" rx="13" fill="#0f2340" stroke="#2c4e7a" stroke-width="1"/>
     <circle cx="15" cy="13" r="4" fill="#34d399"/>
-    <text x="27" y="17" fill="#93c5fd" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="11.5" font-weight="600" letter-spacing="1.4">FUTR.WORK · OPEN STANDARD · v0.3.0</text>
+    <text x="27" y="17" fill="#93c5fd" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="11.5" font-weight="600" letter-spacing="1.4">OPEN STANDARD · FORMULA CLI · v0.3.0</text>
 
     <text x="0" y="84" fill="#f8fafc" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, Roboto, Inter, sans-serif" font-size="56" font-weight="800" letter-spacing="-1.2">SHIP YARD</text>
 

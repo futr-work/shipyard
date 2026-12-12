@@ -109,7 +109,7 @@ bin/sy logbook stats --json
 2. **Software factories** parallelize coding agents to produce code at machine speed — and then stop at `git merge`.
 3. **Ship Yard** builds the shipyard itself as a portable Pack, launches autonomous **Ships**, enforces naval constraint management across isolated Berths, senses drift via airgapped **Radar**, and compounds **Lessons** upward across privacy-fenced Domain Shipyards.
 
-Ship Yard builds on lessons learned from Rendition 1 edge pods and spatial atlases in `futr.work`'s first-generation factory work. It now stands cleanly on one unified maritime vocabulary: **Ship Yard**, **Ships**, **Packs**, **Harbor Intake**, **Radar**, **Orders & Formulas**, **Governor & Crew**, **Advisor**, **Berths**, **Class Survey**, **Logbook**, **Bridge**, **Drydock**, and **Skunkworks**.
+Ship Yard stands cleanly on one unified maritime vocabulary: **Ship Yard**, **Ships**, **Packs**, **Harbor Intake**, **Radar**, **Orders & Formulas**, **Governor & Crew**, **Advisor**, **Berths**, **Class Survey**, **Logbook**, **Bridge**, **Drydock**, and **Skunkworks**.
 
 ### The Six Founding Principles
 
@@ -173,13 +173,13 @@ Every layer speaks one unified vocabulary. Your own environment plugs its concre
 - **Layer 3 — Meta-Shipyard (`bin/sy`)**: Runs Formulas through the 5 hard gates, routes Crew & Advisor adapters, commits receipts/Lessons to the Logbook, and graduates new engines through Drydock & Skunkworks.
 - **Layer 2 — Domain Shipyards**: Composed `pack.v1` blueprints (software engineering, growth/SEO, media/content, operations, or customer-deployed shipyards) with privacy-fenced Logbook banks.
 - **Layer 1 — Autonomous Ships**: Deployed edge units sailing on the Open Ocean, reporting telemetry upward to Radar and writing receipts to their Logbook.
-- **Hardened Waterfront**: Separates the trusted control plane from untrusted Crew sandboxes, with pluggable Berth backends (`git worktree` today; local workstation K8s, `k3s`, and managed K8s tracked in RFC `#9`).
+- **Hardened Waterfront**: Separates the trusted control plane from untrusted Crew sandboxes, with pluggable Berth backends (`git worktree` today; container and cluster job backends pluggable behind the same contract).
 
 ---
 
 ## Closed-Loop Voyage
 
-Every `sy sling` run executes the exact same fail-closed voyage — proven live on this repository itself (self-bootstrapped via PR `#8`):
+Every `sy sling` run executes the exact same fail-closed voyage — including self-bootstrapped voyages against this repository itself:
 
 <p align="center">
   <img src="docs/assets/ship-yard-voyage.svg" alt="Ship Yard v0.3 Closed-Loop Voyage: Sense/Intake, Gate Check, Zone Berth, Pre-Outfit, Class Survey, The Dock, Closeout, Repair Loop with Advisor, and Scrap-and-Rebrief Cap" width="100%">
@@ -205,7 +205,7 @@ Overrides (`--force --force-reason "..."`) are audited into `forced_overrides` i
 
 ## Pluggable Crew & Advisor
 
-Ship Yard is completely harness- and vendor-agnostic. Point `[adapters.builder]`, `[adapters.verifier]`, and optional `[adapters.advisor]` at **any** CLI coding agent (Claude Code, Codex, Gemini CLI, custom scripts, or local models) that reads `SY_*` environment variables:
+Ship Yard is completely harness- and vendor-agnostic. Point `[adapters.builder]`, `[adapters.verifier]`, and optional `[adapters.advisor]` at **any** CLI coding agent, custom wrapper script, or local model runner that reads `SY_*` environment variables:
 
 ```toml
 [yard]
@@ -236,7 +236,7 @@ command = ["python3", "adapters/advisor_agent.py"]
 timeout_s = 300
 
 [dock]
-pr_command = ["gh", "pr", "create", "--fill"]
+pr_command = ["python3", "adapters/open_pr.py"]
 merge_command = []
 ```
 
@@ -311,7 +311,7 @@ python3 conformance/check_hygiene.py
 python3 -m unittest discover -s tests -p "test_*.py" -v
 ```
 
-A ready-to-use GitHub Actions workflow template lives in [`conformance/ci.workflow.yml`](conformance/ci.workflow.yml).
+A ready-to-use CI workflow template lives in [`conformance/ci.workflow.yml`](conformance/ci.workflow.yml).
 
 ---
 
@@ -328,7 +328,7 @@ A ready-to-use GitHub Actions workflow template lives in [`conformance/ci.workfl
 | **Contracts** | [`spec/overview.md`](spec/overview.md) | How the eight JSON schemas compose end-to-end. |
 | **Examples** | [`examples/`](examples/) | Validated schema fixtures, `shipyard.toml`, sample Orders, Packs, and Radar feeds. |
 | **Agent Index** | [`llms.txt`](llms.txt) & [`AGENTS.md`](AGENTS.md) | Compact entrypoint and contributor rules for coding agents. |
-| **Roadmap RFCs** | Issue `#9` & Issue `#11` | Pluggable `LaneBerth` backends (worktrees &rarr; local K8s &rarr; `k3s` &rarr; Managed K8s) and Nautical Chart Bridge + Stateless MCP v2 Code Mode. |
+| **Skunkworks** | [`skunkworks/README.md`](skunkworks/README.md) | Experimental engines, pluggable Berths, and Bridge renderers competing against the Conformance Suite. |
 
 ---
 
