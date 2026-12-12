@@ -65,6 +65,12 @@ def _command(value: Any, name: str, allow_empty: bool = True) -> list[str]:
     return value
 
 
+def _env_allow(section: dict[str, Any], name: str) -> None:
+    names = section.setdefault("env_allow", [])
+    if not isinstance(names, list) or any(not isinstance(n, str) or not n or "=" in n for n in names):
+        raise ValueError(f"{name}.env_allow must be a list of environment variable names")
+
+
 def validate_config(config: dict[str, Any]) -> dict[str, Any]:
     """Validate and return a normalized configuration."""
     if not isinstance(config, dict):
@@ -95,10 +101,12 @@ def validate_config(config: dict[str, Any]) -> dict[str, Any]:
         _command(section.get("command"), f"adapters.{role}.command")
         if not isinstance(section.get("family"), str) or not section["family"].strip():
             raise ValueError(f"adapters.{role}.family must be non-empty")
+        _env_allow(section, f"adapters.{role}")
     advisor = adapters.get("advisor")
     if not isinstance(advisor, dict):
         raise ValueError("adapters.advisor must be a table")
     _command(advisor.get("command"), "adapters.advisor.command")
+    _env_allow(advisor, "adapters.advisor")
     for key in ("name", "family"):
         if not isinstance(advisor.get(key), str):
             raise ValueError(f"adapters.advisor.{key} must be a string")

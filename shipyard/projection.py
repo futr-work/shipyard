@@ -72,3 +72,41 @@ def export_projection(runs: list[dict[str, Any]], out: str | Path | None = None,
         temp.write_text(json.dumps(doc, indent=2, sort_keys=True) + "\n", encoding="utf-8")
         os.replace(temp, target)
     return doc
+
+
+RADAR_KEYS = ("signal_id", "source_kind", "observed_at", "score", "multiplier", "severity", "summary", "target_node_id", "suggested_formula", "untrusted_data")
+SEVERITIES = {"info", "notice", "warning", "critical"}
+TERMINAL = {"accepted", "failed", "rejected", "error", "aborted", "dry_run"}
+
+
+def validate_radar(record: dict[str, Any]) -> list[str]:
+    """Return radar.v1 shape errors for one record."""
+    errors = [f"missing {k}" for k in RADAR_KEYS if k not in record]
+    if errors:
+        return errors
+    if set(record) - set(RADAR_KEYS):
+        errors.append("unexpected keys")
+    for k in ("signal_id", "source_kind", "summary", "target_node_id", "suggested_formula", "observed_at"):
+        if not isinstance(record[k], str) or not record[k]:
+            errors.append(f"{k} must be a non-empty string")
+    for k in ("score", "multiplier"):
+        if isinstance(record[k], bool) or not isinstance(record[k], (int, float)):
+            errors.append(f"{k} must be a number")
+    if record["severity"] not in SEVERITIES:
+        errors.append("severity invalid")
+    if record["untrusted_data"] is not True:
+        errors.append("untrusted_data must be true")
+    return errors
+
+
+def radar_records(memory: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Extract valid radar.v1 records from logbook memory rows; invalid ones are skipped."""
+    out = [m["content"] for m in memory if str(m.get("scope", "")).startswith("radar:") and isinstance(m.get("content"), dict) and not validate_radar(m["content"])]
+    return sorted(out, key=lambda r: (r["observed_at"], r["signal_id"], r["target_node_id"]))
+
+
+def wake_course(runs: list[dict[str, Any]]) -> dict[str, list[dict[str, Any]]]:
+    """Wake = finished voyages (where we've been); course = in-flight voyages (where we're going)."""
+    ordered = sorted(runs, key=lambda r: (r["created_at"], r["run_id"]))
+    def view(r): return {"run_id": r["run_id"], "task_id": r["task_id"], "branch": r["branch"], "status": r["status"], "updated_at": r["updated_at"]}
+    return {"wake": [view(r) for r in ordered if r["status"] in TERMINAL], "course": [view(r) for r in ordered if r["status"] not in TERMINAL]}

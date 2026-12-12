@@ -12,7 +12,7 @@ import uuid
 from pathlib import Path
 from typing import Any
 
-from .adapters import run_adapter
+from .adapters import run_adapter, scrubbed_env
 from .config import load_config
 from .gates import (
     exact_commit,
@@ -158,7 +158,7 @@ def _run_advisor(
     before_status = git(worktree, "status", "--porcelain").stdout
     before_head = git(worktree, "rev-parse", "HEAD").stdout.strip()
     values = {"base_sha": base_sha, "head_sha": before_head, "branch": packet.get("branch", ""), "base_branch": packet.get("base_branch", "main"), "diff_file": str(diff_file or ""), "round": round_number, "run_id": run_id, "packet_id": packet.get("packet_id", "")}
-    environment = os.environ.copy()
+    environment = scrubbed_env(allow=advisor.get("env_allow", []))
     environment.update({
         "SY_PROMPT_FILE": str(prompt_path), "SY_WORKTREE": str(worktree),
         "SY_RUN_ID": run_id, "SY_PACKET_ID": str(packet.get("packet_id", "")),
@@ -192,7 +192,7 @@ def _run_advisor(
 def _run_pre_outfit(
     packet: dict[str, Any], worktree: Path, round_number: int
 ) -> str:
-    environment = os.environ.copy()
+    environment = scrubbed_env()
     environment["SY_ROUND"] = str(round_number)
     for command in packet["pre_outfit"]:
         argv = shlex.split(command) if isinstance(command, str) else command
@@ -355,6 +355,7 @@ def run_formula(
                 packet=packet,
                 round_number=round_number,
                 values={"base_sha": base_sha},
+                env_allow=builder.get("env_allow", []),
             )
             if built.returncode:
                 raise RunError(
@@ -411,6 +412,7 @@ def run_formula(
                     "head_sha": head,
                     "diff_file": str(diff_file),
                 },
+                env_allow=verifier.get("env_allow", []),
             )
             verifier_output = verified.stdout + "\n" + verified.stderr
             if verified.returncode:
