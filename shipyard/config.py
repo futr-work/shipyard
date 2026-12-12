@@ -23,6 +23,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "verifier": {"command": [], "family": "verifier"},
         "advisor": {"command": [], "family": "advisor", "name": "", "timeout_s": 300},
     },
+    "lanes": {"backend": "worktree"},
     "dock": {
         "pr_command": [],
         "merge_command": [],
@@ -112,6 +113,9 @@ def validate_config(config: dict[str, Any]) -> dict[str, Any]:
             raise ValueError(f"adapters.advisor.{key} must be a string")
     if not isinstance(advisor.get("timeout_s"), int) or isinstance(advisor["timeout_s"], bool) or advisor["timeout_s"] <= 0:
         raise ValueError("adapters.advisor.timeout_s must be a positive integer")
+    lanes = config.setdefault("lanes", {"backend": "worktree"})
+    if not isinstance(lanes, dict) or lanes.get("backend") not in ("worktree", "container"):
+        raise ValueError("lanes.backend must be \"worktree\" or \"container\"")
     dock = config["dock"]
     _command(dock.get("pr_command"), "dock.pr_command")
     _command(dock.get("merge_command"), "dock.merge_command")
