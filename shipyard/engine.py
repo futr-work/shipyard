@@ -281,6 +281,8 @@ def run_formula(
     forced = False
     forced_overrides: list[dict[str, Any]] = []
     reserved = False
+    created_branch = False
+    run_failed = False
     advisor_calls = 0
     total_cost = 0.0
     try:
@@ -324,8 +326,9 @@ def run_formula(
             f"refs/heads/{packet['branch']}",
             check=False,
         ).returncode == 0:
-            raise RunError("branch already exists")
+            raise RunError(f"branch already exists: {packet['branch']} (left by an earlier run; delete it with `git branch -D {packet['branch']}` or use a new branch)")
         git(root, "worktree", "add", "-b", packet["branch"], str(worktree), packet["base_branch"])
+        created_branch = True
         base_sha = git(worktree, "rev-parse", "HEAD").stdout.strip()
         feedback = ""
         advisor_pending = False
@@ -513,6 +516,7 @@ def run_formula(
         write_projection(root / ".shipyard", run_id, final_receipt["status"], "complete", 0 if final_receipt["status"] == "accepted" else 1)
         return final_receipt
     except Exception as exc:
+        run_failed = True
         if reserved and logbook.db:
             try:
                 run_dir.mkdir(parents=True, exist_ok=True)
@@ -543,4 +547,10 @@ def run_formula(
                 capture_output=True,
                 text=True,
             )
+        if created_branch and run_failed and not keep_worktree:
+            # Drop an empty task branch so the same packet can be retried; branches with commits are kept.
+            tip = git(root, "rev-parse", packet["branch"], check=False).stdout.strip()
+            base = locals().get("base_sha", "")
+            if tip and tip == base:
+                git(root, "branch", "-D", packet["branch"], check=False)
         logbook.close()
