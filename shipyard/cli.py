@@ -50,6 +50,13 @@ def parser() -> argparse.ArgumentParser:
     scan.add_argument("--emit-orders-dir")
     scan.add_argument("--allow-remote", action="store_true")
     scan.add_argument("--json", action="store_true")
+    projection = sub.add_parser("projection")
+    proj_sub = projection.add_subparsers(dest="projection_command", required=True)
+    export = proj_sub.add_parser("export")
+    export.add_argument("--out")
+    export.add_argument("--limit", type=int, default=1000)
+    export.add_argument("--observed-at")
+    export.add_argument("--json", action="store_true")
     logbook = sub.add_parser("logbook")
     log_sub = logbook.add_subparsers(dest="log_command", required=True)
     for name in ("list", "search", "stats", "commit"):
@@ -125,7 +132,10 @@ def main(argv: list[str] | None = None) -> int:
             return 0
         book = Logbook(Path(".shipyard"))
         try:
-            if args.command == "status":
+            if args.command == "projection":
+                from .projection import export_projection
+                result = export_projection(book.list_runs(args.limit), args.out, args.observed_at)
+            elif args.command == "status":
                 from .config import load_config
                 config = load_config(config_path, allow_default=not config_explicit)
                 projection = Path(".shipyard/projections/latest.json")

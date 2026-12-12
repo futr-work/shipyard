@@ -1,0 +1,51 @@
+{
+  "conduits": [
+    {
+      "from": "builder",
+      "kind": "review",
+      "to": "verifier"
+    }
+  ],
+  "coverage": {
+    "error_count": 1,
+    "gaps": [],
+    "record_count": 2,
+    "status": "complete"
+  },
+  "entities": [
+    {
+      "branch": "b1",
+      "id": "run-a",
+      "kind": "voyage",
+      "status": "accepted",
+      "task_id": "t1"
+    },
+    {
+      "branch": "b2",
+      "id": "run-b",
+      "kind": "voyage",
+      "status": "failed",
+      "task_id": "t2"
+    }
+  ],
+  "observed_at": "2026-01-03T00:00:00Z",
+  "pulses": [
+    {
+      "at": "2026-01-01T00:05:00Z",
+      "run_id": "run-a",
+      "status": "accepted"
+    },
+    {
+      "at": "2026-01-02T00:05:00Z",
+      "run_id": "run-b",
+      "status": "failed"
+    }
+  ],
+  "schema_version": "projection.v1",
+  "spaces": [
+    {
+      "id": "yard",
+      "kind": "yard"
+    }
+  ]
+}
