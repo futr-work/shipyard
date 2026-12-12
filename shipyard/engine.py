@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import Any
 
 from .adapters import run_adapter, scrubbed_env
+from .berth import BerthError, get_berth
 from .config import load_config
 from .gates import (
     exact_commit,
@@ -277,12 +278,16 @@ def run_formula(
     logbook = Logbook(root / ".shipyard")
     run_id = "run_" + uuid.uuid4().hex[:16]
     run_dir = root / ".shipyard" / "runs" / run_id
+    try:
+        berth = get_berth(config["lanes"]["backend"], root)
+    except BerthError as exc:
+        raise RunError(str(exc)) from exc
     worktree = root / ".shipyard" / "worktrees" / run_id
     forced = False
     forced_overrides: list[dict[str, Any]] = []
     reserved = False
-    created_branch = False
     run_failed = False
+    handle = None
     advisor_calls = 0
     total_cost = 0.0
     try:
@@ -317,19 +322,11 @@ def run_formula(
             }
 
         run_dir.mkdir(parents=True, exist_ok=True)
-        worktree.parent.mkdir(parents=True, exist_ok=True)
-        if git(
-            root,
-            "show-ref",
-            "--verify",
-            "--quiet",
-            f"refs/heads/{packet['branch']}",
-            check=False,
-        ).returncode == 0:
-            raise RunError(f"branch already exists: {packet['branch']} (left by an earlier run; delete it with `git branch -D {packet['branch']}` or use a new branch)")
-        git(root, "worktree", "add", "-b", packet["branch"], str(worktree), packet["base_branch"])
-        created_branch = True
-        base_sha = git(worktree, "rev-parse", "HEAD").stdout.strip()
+        try:
+            handle = berth.provision(run_id, packet["base_branch"], packet["branch"])
+        except BerthError as exc:
+            raise RunError(str(exc)) from exc
+        base_sha = handle.base_sha
         feedback = ""
         advisor_pending = False
         previous_head: str | None = None
@@ -539,18 +536,6 @@ def run_formula(
                 pass
         raise
     finally:
-        if worktree.exists() and not keep_worktree:
-            subprocess.run(
-                ["git", "worktree", "remove", "--force", str(worktree)],
-                cwd=root,
-                check=False,
-                capture_output=True,
-                text=True,
-            )
-        if created_branch and run_failed and not keep_worktree:
-            # Drop an empty task branch so the same packet can be retried; branches with commits are kept.
-            tip = git(root, "rev-parse", packet["branch"], check=False).stdout.strip()
-            base = locals().get("base_sha", "")
-            if tip and tip == base:
-                git(root, "branch", "-D", packet["branch"], check=False)
+        if handle is not None:
+            berth.teardown(handle, keep=keep_worktree, failed=run_failed)
         logbook.close()
