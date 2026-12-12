@@ -23,7 +23,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "verifier": {"command": [], "family": "verifier"},
         "advisor": {"command": [], "family": "advisor", "name": "", "timeout_s": 300},
     },
-    "lanes": {"backend": "worktree"},
+    "lanes": {"backend": "worktree", "container": {}},
     "dock": {
         "pr_command": [],
         "merge_command": [],
@@ -116,6 +116,13 @@ def validate_config(config: dict[str, Any]) -> dict[str, Any]:
     lanes = config.setdefault("lanes", {"backend": "worktree"})
     if not isinstance(lanes, dict) or lanes.get("backend") not in ("worktree", "container"):
         raise ValueError("lanes.backend must be \"worktree\" or \"container\"")
+    container = lanes.setdefault("container", {})
+    if not isinstance(container, dict) or set(container) - {"runtime", "image", "cpus", "memory", "pids", "network"}:
+        raise ValueError("lanes.container must be a table with runtime, image, cpus, memory, pids, network")
+    if any(k in container and (not isinstance(container[k], (str, int)) or isinstance(container[k], bool) or container[k] == "") for k in container):
+        raise ValueError("lanes.container values must be non-empty strings or integers")
+    if lanes["backend"] == "container" and not container.get("image"):
+        raise ValueError("lanes.container.image is required when lanes.backend = \"container\"")
     dock = config["dock"]
     _command(dock.get("pr_command"), "dock.pr_command")
     _command(dock.get("merge_command"), "dock.merge_command")

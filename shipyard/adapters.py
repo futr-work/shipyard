@@ -18,6 +18,9 @@ PLACEHOLDERS = (
 BASE_ENV_ALLOW = frozenset({"PATH", "HOME", "LANG", "LC_ALL", "LC_CTYPE", "TERM", "TMPDIR", "TZ", "PYTHONPATH", "PYTHONIOENCODING", "VIRTUAL_ENV", "SYSTEMROOT"})
 
 
+RUNTIME_ENV_ALLOW = frozenset({"DOCKER_HOST", "DOCKER_CONFIG", "DOCKER_CONTEXT", "CONTAINER_HOST", "XDG_RUNTIME_DIR"})
+
+
 def scrubbed_env(environ: dict[str, str] | None = None, allow: tuple[str, ...] | list[str] = ()) -> dict[str, str]:
     """Return a minimal environment: allowlisted names only, so ambient tokens never reach adapters."""
     source = os.environ if environ is None else environ
@@ -31,7 +34,7 @@ def format_command(command: list[str], values: dict[str, Any]) -> list[str]:
     return [pattern.sub(lambda match: str(values[match.group(1)]) if match.group(1) in values else match.group(0), item) for item in command]
 
 
-def run_adapter(command: list[str], *, prompt_file: Path, worktree: Path, run_id: str, packet: dict[str, Any], round_number: int, values: dict[str, str] | None = None, env_allow: tuple[str, ...] | list[str] = ()) -> subprocess.CompletedProcess[str]:
+def run_adapter(command: list[str], *, prompt_file: Path, worktree: Path, run_id: str, packet: dict[str, Any], round_number: int, values: dict[str, str] | None = None, env_allow: tuple[str, ...] | list[str] = (), wrap: Any = None) -> subprocess.CompletedProcess[str]:
     """Run an adapter without invoking a shell."""
     env = scrubbed_env(allow=env_allow)
     all_values = {"prompt_file": prompt_file, "worktree": worktree, "run_id": run_id,
@@ -45,4 +48,10 @@ def run_adapter(command: list[str], *, prompt_file: Path, worktree: Path, run_id
                 "SY_DIFF_FILE": str(all_values.get("diff_file", "")), "SY_ROUND": str(round_number),
                 "SY_TITLE": str(all_values.get("title", "")), "SY_BODY_FILE": str(all_values.get("body_file", "")),
                 "SY_PR_URL": str(all_values.get("pr_url", ""))})
-    return subprocess.run(format_command(command, all_values), cwd=worktree, env=env, shell=False, capture_output=True, text=True, timeout=300)
+    argv = format_command(command, all_values)
+    proc_env = env
+    if wrap is not None:
+        argv = wrap(argv, env)
+        # The container runtime CLI itself needs its connection settings; they are not forwarded into the container.
+        proc_env = {**env, **{k: v for k, v in os.environ.items() if k in RUNTIME_ENV_ALLOW}}
+    return subprocess.run(argv, cwd=worktree, env=proc_env, shell=False, capture_output=True, text=True, timeout=300)
