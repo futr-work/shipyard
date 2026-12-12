@@ -1,0 +1,1 @@
+{"schema_version": "course.v1", "observed_at": "2026-01-02T03:04:05Z", "voyages": [{"run_id": "run_0123456789abcdef", "task_id": "tsk_sample01", "branch": "task/sample-order", "status": "running", "updated_at": "2026-01-02T03:04:05Z"}]}

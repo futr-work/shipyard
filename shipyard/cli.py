@@ -144,8 +144,8 @@ def main(argv: list[str] | None = None) -> int:
                     from .projection import radar_records
                     result = radar_records(book.list_memory(kind="fact", limit=args.limit))
                 else:
-                    from .projection import wake_course
-                    result = wake_course(book.list_runs(args.limit))[args.projection_command]
+                    from .projection import wake_course_document
+                    result = wake_course_document(args.projection_command, book.list_runs(args.limit))
             elif args.command == "status":
                 from .config import load_config
                 config = load_config(config_path, allow_default=not config_explicit)

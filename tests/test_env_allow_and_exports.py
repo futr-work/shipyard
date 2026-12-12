@@ -5,7 +5,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 from shipyard.config import load_config, validate_config, DEFAULT_CONFIG
-from shipyard.projection import radar_records, validate_radar, wake_course
+from shipyard.projection import radar_records, validate_radar, wake_course, wake_course_document
 import copy
 
 REC = {"signal_id": "s1", "source_kind": "advisory", "observed_at": "2026-01-02T03:04:05Z", "score": 0.5, "multiplier": 1.0, "severity": "notice", "summary": "x", "target_node_id": "n1", "suggested_formula": "order_pr", "untrusted_data": True}
@@ -40,6 +40,11 @@ class Exports(unittest.TestCase):
         wc = wake_course(runs)
         self.assertEqual([r["run_id"] for r in wc["wake"]], ["a"])
         self.assertEqual([r["run_id"] for r in wc["course"]], ["b"])
+        doc = wake_course_document("wake", runs, "2026-01-03T00:00:00Z")
+        self.assertEqual((doc["schema_version"], [v["run_id"] for v in doc["voyages"]]), ("wake.v1", ["a"]))
+        import conformance.run_conformance as rc
+        self.assertEqual(rc.validate_document("wake", doc), [])
+        self.assertEqual(rc.validate_document("course", wake_course_document("course", runs, "2026-01-03T00:00:00Z")), [])
 
 
 if __name__ == "__main__":

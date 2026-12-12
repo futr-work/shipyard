@@ -275,6 +275,8 @@ The standard stays intentionally small. Every primitive maps directly to one JSO
 | 6 | `memory.v1` | 4-layer Logbook (`lite`/`hybrid`/`full`), admission & Lessons | [`memory.v1.schema.json`](spec/schemas/memory.v1.schema.json) | [`memory.json`](examples/memory.json) |
 | 7 | `gates.v1` | Fail-closed Drydock review, spend, and promotion policy | [`gates.v1.schema.json`](spec/schemas/gates.v1.schema.json) | [`gates.json`](examples/gates.json) |
 | 8 | `projection.v1` | Read-only Bridge snapshot with zero mutation authority | [`projection.v1.schema.json`](spec/schemas/projection.v1.schema.json) | [`projection.json`](examples/projection.json) |
+| 9 | `wake.v1` | Finished voyages envelope for the Bridge (`sy projection wake`) | [`wake.v1.schema.json`](spec/schemas/wake.v1.schema.json) | [`wake.json`](examples/wake.json) |
+| 10 | `course.v1` | In-flight voyages envelope for the Bridge (`sy projection course`) | [`course.v1.schema.json`](spec/schemas/course.v1.schema.json) | [`course.json`](examples/course.json) |
 
 ---
 

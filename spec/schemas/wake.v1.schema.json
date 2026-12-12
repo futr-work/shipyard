@@ -1,0 +1,57 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://futr.work/shipyard/spec/schemas/wake.v1.schema.json",
+  "title": "Shipyard Wake v1",
+  "description": "Finished voyages (where we have been).",
+  "type": "object",
+  "required": [
+    "schema_version",
+    "observed_at",
+    "voyages"
+  ],
+  "properties": {
+    "schema_version": {
+      "type": "string",
+      "const": "wake.v1"
+    },
+    "observed_at": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "voyages": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "run_id",
+          "task_id",
+          "branch",
+          "status",
+          "updated_at"
+        ],
+        "properties": {
+          "run_id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "task_id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "branch": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string",
+            "minLength": 1
+          },
+          "updated_at": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      }
+    }
+  },
+  "additionalProperties": false
+}
