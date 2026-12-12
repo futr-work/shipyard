@@ -141,7 +141,7 @@ Ship Yard stands cleanly on one unified maritime vocabulary: **Ship Yard**, **Sh
     </td>
     <td width="50%" valign="top">
       <h4>6. Skunkworks Is First-Class</h4>
-      Freeze interfaces, not implementations. Rival harnesses and systems-language engines (for example, Rust) compete through the Conformance Suite and Drydock.
+      Freeze interfaces, not implementations. Rival harnesses and alternative engines compete openly through the Conformance Suite and Drydock.
     </td>
   </tr>
 </table>
@@ -298,7 +298,7 @@ Run via `./bin/sy` (zero install) or `sy` (after `pip install -e .`):
 
 ## Conformance, Drydock & Skunkworks
 
-Any alternative implementation — whether a thin shell wrapper, a Go daemon, or a Rust engine in [`skunkworks/`](skunkworks/README.md) — proves compatibility by passing all three repository checks:
+Any alternative implementation in [`skunkworks/`](skunkworks/README.md) proves compatibility by passing all three repository checks:
 
 ```bash
 # 1. Strict JSON schema conformance across all examples and live contracts
