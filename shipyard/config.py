@@ -119,8 +119,15 @@ def validate_config(config: dict[str, Any]) -> dict[str, Any]:
     container = lanes.setdefault("container", {})
     if not isinstance(container, dict) or set(container) - {"runtime", "image", "cpus", "memory", "pids", "network"}:
         raise ValueError("lanes.container must be a table with runtime, image, cpus, memory, pids, network")
-    if any(k in container and (not isinstance(container[k], (str, int)) or isinstance(container[k], bool) or container[k] == "") for k in container):
-        raise ValueError("lanes.container values must be non-empty strings or integers")
+    for k, v in container.items():
+        if isinstance(v, bool) or not isinstance(v, (str, int)):
+            raise ValueError("lanes.container values must be non-empty strings or positive integers")
+        if isinstance(v, int) and v <= 0:
+            raise ValueError(f"lanes.container.{k} must be positive")
+        if isinstance(v, str) and (not v.strip() or v.startswith("-")):
+            raise ValueError(f"lanes.container.{k} must be a non-empty value not starting with \"-\"")
+        if k in {"runtime", "image", "network"} and not isinstance(v, str):
+            raise ValueError(f"lanes.container.{k} must be a string")
     if lanes["backend"] == "container" and not container.get("image"):
         raise ValueError("lanes.container.image is required when lanes.backend = \"container\"")
     dock = config["dock"]

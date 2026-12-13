@@ -145,9 +145,9 @@ def _receipt(
     }
 
 
-def _wrap(berth: Any, handle: Any, run_dir: Path) -> Any:
+def _wrap(berth: Any, handle: Any, run_dir: Path, env_allow: Any = ()) -> Any:
     maker = getattr(berth, "wrapper", None)
-    return maker(handle, run_dir) if maker else None
+    return maker(handle, run_dir, env_allow) if maker else None
 
 
 def _run_advisor(
@@ -361,7 +361,7 @@ def run_formula(
                 round_number=round_number,
                 values={"base_sha": base_sha},
                 env_allow=builder.get("env_allow", []),
-                wrap=_wrap(berth, handle, run_dir),
+                wrap=_wrap(berth, handle, run_dir, builder.get("env_allow", [])),
             )
             if built.returncode:
                 raise RunError(
@@ -419,7 +419,7 @@ def run_formula(
                     "diff_file": str(diff_file),
                 },
                 env_allow=verifier.get("env_allow", []),
-                wrap=_wrap(berth, handle, run_dir),
+                wrap=_wrap(berth, handle, run_dir, verifier.get("env_allow", [])),
             )
             verifier_output = verified.stdout + "\n" + verified.stderr
             if verified.returncode:

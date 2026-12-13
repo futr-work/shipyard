@@ -69,6 +69,7 @@ class WorktreeBerth:
 
 
 DEFAULT_CONTAINER = {"runtime": "docker", "image": "", "cpus": "2", "memory": "4g", "pids": 512, "network": "none"}
+HOST_ONLY_ENV = frozenset({"PATH", "HOME", "TMPDIR", "PYTHONPATH", "VIRTUAL_ENV", "SYSTEMROOT"})
 
 
 class ContainerBerth(WorktreeBerth):
@@ -101,14 +102,19 @@ class ContainerBerth(WorktreeBerth):
         _git(path, "checkout", "-q", "-b", branch)
         return LaneHandle(run_id, path, branch, _git(path, "rev-parse", "HEAD").stdout.strip())
 
-    def wrapper(self, handle: LaneHandle, run_dir: Path):
+    def wrapper(self, handle: LaneHandle, run_dir: Path, env_allow: tuple[str, ...] | list[str] = ()):
         o = self.options
+        explicit = frozenset(env_allow)
         def wrap(argv: list[str], env: dict[str, str]) -> list[str]:
             cmd = [o["runtime"], "run", "--rm", "--init", "--network", str(o["network"]), "--cpus", str(o["cpus"]),
                    "--memory", str(o["memory"]), "--pids-limit", str(o["pids"]), "--cap-drop", "ALL",
                    "--security-opt", "no-new-privileges", "--user", f"{os.getuid()}:{os.getgid()}",
                    "-v", f"{handle.path}:{handle.path}", "-v", f"{run_dir}:{run_dir}:ro", "-w", str(handle.path)]
+            if "HOME" not in explicit:
+                cmd += ["-e", "HOME=/tmp"]
             for name in sorted(env):
+                if name in HOST_ONLY_ENV and name not in explicit:
+                    continue
                 cmd += ["-e", name]
             return cmd + [o["image"], *argv]
         return wrap
