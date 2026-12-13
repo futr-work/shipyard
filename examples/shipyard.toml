@@ -31,3 +31,13 @@ timeout_s = 300
 [dock]
 pr_command = []
 merge_command = []
+
+# Lane runtime (RFC #9). Default is a local git worktree. Kubernetes is intentionally not supported.
+# [lanes]
+# backend = "container"          # clean clone; builder, pre_outfit, and verifier run in container (advisor/dock stay on host)
+# [lanes.container]
+# runtime = "docker"             # or "podman"
+# image = "my-builder-image"     # must contain your adapter executables
+# cpus = "2"
+# memory = "4g"
+# network = "none"               # set to "bridge" explicitly if the builder needs the network

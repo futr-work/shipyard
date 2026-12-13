@@ -12,7 +12,7 @@ import uuid
 from pathlib import Path
 from typing import Any
 
-from .adapters import run_adapter, scrubbed_env
+from .adapters import RUNTIME_ENV_ALLOW, run_adapter, scrubbed_env
 from .berth import BerthError, get_berth
 from .config import load_config
 from .gates import (
@@ -145,6 +145,11 @@ def _receipt(
     }
 
 
+def _wrap(berth: Any, handle: Any, run_dir: Path, env_allow: Any = ()) -> Any:
+    maker = getattr(berth, "wrapper", None)
+    return maker(handle, run_dir, env_allow) if maker else None
+
+
 def _run_advisor(
     advisor: dict[str, Any], run_dir: Path, worktree: Path, run_id: str,
     packet: dict[str, Any], round_number: int, feedback: str,
@@ -191,18 +196,22 @@ def _run_advisor(
 
 
 def _run_pre_outfit(
-    packet: dict[str, Any], worktree: Path, round_number: int
+    packet: dict[str, Any], worktree: Path, round_number: int, wrap: Any = None
 ) -> str:
     environment = scrubbed_env()
     environment["SY_ROUND"] = str(round_number)
+    proc_env = environment
+    if wrap is not None:
+        proc_env = {**environment, **{k: v for k, v in os.environ.items() if k in RUNTIME_ENV_ALLOW}}
     for command in packet["pre_outfit"]:
         argv = shlex.split(command) if isinstance(command, str) else command
         if not argv:
             raise RunError("pre_outfit command must not be empty")
+        run_argv = wrap(argv, environment) if wrap is not None else argv
         result = subprocess.run(
-            argv,
+            run_argv,
             cwd=worktree,
-            env=environment,
+            env=proc_env,
             shell=False,
             capture_output=True,
             text=True,
@@ -279,7 +288,7 @@ def run_formula(
     run_id = "run_" + uuid.uuid4().hex[:16]
     run_dir = root / ".shipyard" / "runs" / run_id
     try:
-        berth = get_berth(config["lanes"]["backend"], root)
+        berth = get_berth(config["lanes"]["backend"], root, config["lanes"].get("container"))
     except BerthError as exc:
         raise RunError(str(exc)) from exc
     worktree = root / ".shipyard" / "worktrees" / run_id
@@ -356,6 +365,7 @@ def run_formula(
                 round_number=round_number,
                 values={"base_sha": base_sha},
                 env_allow=builder.get("env_allow", []),
+                wrap=_wrap(berth, handle, run_dir, builder.get("env_allow", [])),
             )
             if built.returncode:
                 raise RunError(
@@ -382,7 +392,7 @@ def run_formula(
 
             diff_path = run_dir / f"diff-{round_number}.patch"
             diff_path.write_text(git(worktree, "diff", f"{base_sha}..{head}").stdout, encoding="utf-8")
-            outfit_failure = _run_pre_outfit(packet, worktree, round_number)
+            outfit_failure = _run_pre_outfit(packet, worktree, round_number, wrap=_wrap(berth, handle, run_dir))
             if outfit_failure:
                 feedback = "PRE_OUTFIT FAILED:\n" + outfit_failure
                 advisor_pending = True
@@ -413,6 +423,7 @@ def run_formula(
                     "diff_file": str(diff_file),
                 },
                 env_allow=verifier.get("env_allow", []),
+                wrap=_wrap(berth, handle, run_dir, verifier.get("env_allow", [])),
             )
             verifier_output = verified.stdout + "\n" + verified.stderr
             if verified.returncode:

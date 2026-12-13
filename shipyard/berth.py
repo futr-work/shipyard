@@ -1,21 +1,27 @@
 """Lane Runtime (Berth): where a voyage's isolated checkout lives (RFC #9).
 
-Only the ``worktree`` backend is implemented. ``container`` is reserved and fails closed
-until it exists; ``k8s-job`` is out of scope for this RFC.
+Backends: ``worktree`` (local git worktree) and ``container`` (clean local clone; builder,
+pre_outfit, and verifier run in an ephemeral rootless-by-default container with explicit
+limits; optional advisor and dock hooks remain host-side). Kubernetes is intentionally
+not a backend.
 """
 
 from __future__ import annotations
 
+import os
+import shutil
 import subprocess
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Protocol
 
+from .adapters import RUNTIME_ENV_ALLOW
+
 BACKENDS = ("worktree", "container")
 
 
 class BerthError(RuntimeError):
-    """Raised for Berth provisioning failures."""
+    """Raised for Berth provisioning or teardown failures."""
 
 
 @dataclass(frozen=True)
@@ -65,9 +71,82 @@ class WorktreeBerth:
                 _git(self.root, "branch", "-D", handle.branch, check=False)
 
 
-def get_berth(backend: str, root: Path) -> LaneBerth:
+DEFAULT_CONTAINER = {"runtime": "docker", "image": "", "cpus": "2", "memory": "4g", "pids": 512, "network": "none"}
+HOST_ONLY_ENV = frozenset({"PATH", "HOME", "TMPDIR", "PYTHONPATH", "VIRTUAL_ENV", "SYSTEMROOT"})
+
+
+class ContainerBerth(WorktreeBerth):
+    """Clean ``git clone`` lane; builder, pre_outfit, and verifier run in an ephemeral container.
+
+    The lane and run dir are bind-mounted at the same absolute paths, so SY_* paths stay valid.
+    Network is off unless ``network`` is set explicitly. Only variables already scrubbed by
+    ``scrubbed_env`` (plus ``env_allow``, excluding runtime connection variables and host-only
+    path variables unless explicitly allowed) are forwarded by name. Optional advisor
+    (read-only verified) and dock hooks remain host-side by design.
+    """
+
+    def __init__(self, root: Path, options: dict | None = None):
+        super().__init__(root)
+        self.options = {**DEFAULT_CONTAINER, **(options or {})}
+        if not self.options["image"]:
+            raise BerthError("lanes.container.image is required for the container backend")
+        if shutil.which(self.options["runtime"]) is None:
+            raise BerthError(f"container runtime not found: {self.options['runtime']}")
+
+    def provision(self, run_id: str, base_branch: str, branch: str) -> LaneHandle:
+        path = self.path_for(run_id)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        if _git(self.root, "show-ref", "--verify", "--quiet", f"refs/heads/{branch}", check=False).returncode == 0:
+            raise BerthError(f"branch already exists: {branch} (left by an earlier run; delete it with `git branch -D {branch}` or use a new branch)")
+        try:
+            _git(self.root, "clone", "--quiet", "--no-hardlinks", "--branch", base_branch, str(self.root), str(path))
+            origin = _git(self.root, "remote", "get-url", "origin", check=False)
+            if origin.returncode == 0 and origin.stdout.strip():
+                _git(path, "remote", "set-url", "origin", origin.stdout.strip())
+            else:
+                _git(path, "remote", "remove", "origin")
+            _git(path, "checkout", "-q", "-b", branch)
+            base_sha = _git(path, "rev-parse", "HEAD").stdout.strip()
+        except Exception:
+            shutil.rmtree(path, ignore_errors=True)
+            raise
+        return LaneHandle(run_id, path, branch, base_sha)
+
+    def wrapper(self, handle: LaneHandle, run_dir: Path, env_allow: tuple[str, ...] | list[str] = ()):
+        o = self.options
+        explicit = frozenset(env_allow)
+        def wrap(argv: list[str], env: dict[str, str]) -> list[str]:
+            cmd = [o["runtime"], "run", "--rm", "--init", "--network", str(o["network"]), "--cpus", str(o["cpus"]),
+                   "--memory", str(o["memory"]), "--pids-limit", str(o["pids"]), "--cap-drop", "ALL",
+                   "--security-opt", "no-new-privileges", "--user", f"{os.getuid()}:{os.getgid()}",
+                   "-v", f"{handle.path}:{handle.path}", "-v", f"{run_dir}:{run_dir}:ro", "-w", str(handle.path)]
+            if "HOME" not in explicit:
+                cmd += ["-e", "HOME=/tmp"]
+            for name in sorted(env):
+                if name in RUNTIME_ENV_ALLOW:
+                    continue
+                if name in HOST_ONLY_ENV and name not in explicit:
+                    continue
+                cmd += ["-e", name]
+            return cmd + [o["image"], *argv]
+        return wrap
+
+    def teardown(self, handle: LaneHandle, *, keep: bool = False, failed: bool = False) -> None:
+        if keep:
+            return
+        tip = _git(handle.path, "rev-parse", "HEAD", check=False).stdout.strip() if handle.path.exists() else ""
+        if tip and tip != handle.base_sha:
+            # Preserve the lane's commits in the main repo before removing the clone.
+            fetched = _git(self.root, "fetch", "--quiet", str(handle.path), f"{handle.branch}:{handle.branch}", check=False)
+            if fetched.returncode != 0:
+                detail = (fetched.stderr or fetched.stdout).strip()
+                raise BerthError(f"failed to preserve lane branch {handle.branch} (lane kept at {handle.path}): {detail}")
+        shutil.rmtree(handle.path, ignore_errors=True)
+
+
+def get_berth(backend: str, root: Path, options: dict | None = None) -> LaneBerth:
     if backend == "worktree":
         return WorktreeBerth(root)
     if backend == "container":
-        raise BerthError("lanes.backend 'container' is not implemented yet (see RFC #9)")
+        return ContainerBerth(root, options)
     raise BerthError(f"unknown lanes.backend: {backend}")

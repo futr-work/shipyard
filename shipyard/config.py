@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import copy
+import math
+import re
 import os
 import stat
 import tomllib
@@ -23,7 +25,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "verifier": {"command": [], "family": "verifier"},
         "advisor": {"command": [], "family": "advisor", "name": "", "timeout_s": 300},
     },
-    "lanes": {"backend": "worktree"},
+    "lanes": {"backend": "worktree", "container": {}},
     "dock": {
         "pr_command": [],
         "merge_command": [],
@@ -116,6 +118,37 @@ def validate_config(config: dict[str, Any]) -> dict[str, Any]:
     lanes = config.setdefault("lanes", {"backend": "worktree"})
     if not isinstance(lanes, dict) or lanes.get("backend") not in ("worktree", "container"):
         raise ValueError("lanes.backend must be \"worktree\" or \"container\"")
+    container = lanes.setdefault("container", {})
+    if not isinstance(container, dict) or set(container) - {"runtime", "image", "cpus", "memory", "pids", "network"}:
+        raise ValueError("lanes.container must be a table with runtime, image, cpus, memory, pids, network")
+    for k, v in container.items():
+        if isinstance(v, bool):
+            raise ValueError(f"lanes.container.{k} must not be a boolean")
+        if k == "pids":
+            if not isinstance(v, int) or v <= 0:
+                raise ValueError("lanes.container.pids must be a positive integer")
+        elif k == "cpus":
+            if isinstance(v, (int, float)):
+                cpu_val = float(v)
+            elif isinstance(v, str) and v.strip() and not v.strip().startswith("-"):
+                try:
+                    cpu_val = float(v.strip())
+                except ValueError as exc:
+                    raise ValueError("lanes.container.cpus must be a positive finite number") from exc
+            else:
+                raise ValueError("lanes.container.cpus must be a positive finite number")
+            if not math.isfinite(cpu_val) or cpu_val <= 0:
+                raise ValueError("lanes.container.cpus must be a positive finite number")
+        elif k == "memory":
+            if not isinstance(v, str) or not re.fullmatch(r"[1-9][0-9]*[bBkKmMgG]?", v):
+                raise ValueError("lanes.container.memory must match '<positive-int>[b|k|m|g]'")
+        elif k in {"runtime", "image", "network"}:
+            if not isinstance(v, str) or not v.strip() or v.startswith("-"):
+                raise ValueError(f"lanes.container.{k} must be a non-empty string not starting with '-'")
+            if k in {"image", "network"} and any(ch.isspace() for ch in v):
+                raise ValueError(f"lanes.container.{k} must not contain whitespace")
+    if lanes["backend"] == "container" and not container.get("image"):
+        raise ValueError("lanes.container.image is required when lanes.backend = \"container\"")
     dock = config["dock"]
     _command(dock.get("pr_command"), "dock.pr_command")
     _command(dock.get("merge_command"), "dock.merge_command")

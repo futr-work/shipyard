@@ -52,7 +52,7 @@ class BerthTests(unittest.TestCase):
 
     def test_backend_selection(self):
         self.assertIsInstance(get_berth("worktree", self.root), WorktreeBerth)
-        for bad in ("container", "k8s-job"):
+        for bad in ("k8s-job",):
             with self.assertRaises(BerthError):
                 get_berth(bad, self.root)
         cfg = copy.deepcopy(DEFAULT_CONFIG)

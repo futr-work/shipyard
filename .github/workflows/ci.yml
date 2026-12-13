@@ -12,7 +12,11 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
-          python-version: "3.11"
+          python-version: "3.12"
       - run: python3 conformance/run_conformance.py --strict
       - run: python3 conformance/check_hygiene.py
       - run: python3 -m unittest discover -s tests -p "test_*.py" -v
+      - name: ContainerBerth real Docker daemon verification
+        env:
+          SY_TEST_REAL_DOCKER: "1"
+        run: python3 -m unittest tests/test_container_berth_docker.py -v
