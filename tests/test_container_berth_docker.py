@@ -63,8 +63,9 @@ if os.environ.get("SY_TEST_FAIL_BUILDER") == "1":
 
 # 5. Make a real git commit inside the mounted lane checkout.
 round_num = os.environ["SY_ROUND"]
+extra = "advisor-seen\\n" if "ADVISOR GUIDANCE:" in prompt_data.get("feedback", "") else ""
 readme = Path("README.md")
-readme.write_text(readme.read_text(encoding="utf-8") + f"round-{round_num}\\n", encoding="utf-8")
+readme.write_text(readme.read_text(encoding="utf-8") + f"round-{round_num}\\n" + extra, encoding="utf-8")
 subprocess.run(["git", "add", "README.md"], check=True)
 subprocess.run(
     ["git", "-c", "user.name=ContainerBuilder", "-c", "user.email=builder@example.invalid",
@@ -253,6 +254,60 @@ pre_outfit = ["python3 adapters/pre_outfit.py"]
         self.assertNotEqual(failed.returncode, 0)
         self.assertEqual(self.git("branch", "--list", "task/docker-fail"), "")
         self.assertFalse(any((self.root / ".shipyard" / "worktrees").iterdir()))
+
+
+    def test_real_docker_advisor_and_dock_pr(self) -> None:
+        bare = self.root.parent / (self.root.name + "-origin.git")
+        self.git("init", "--bare", "-q", str(bare))
+        self.git("remote", "add", "origin", str(bare))
+        self.git("push", "-q", "origin", "main")
+        advisor = self.root.parent / (self.root.name + "-advisor.py")
+        advisor.write_text(
+            "import os\n"
+            'assert "GITHUB_TOKEN" not in os.environ\n'
+            'print("Add round 1 revision per verifier feedback.")\n'
+            'print("PAID_COST_USD: 0.00")\n',
+            encoding="utf-8",
+        )
+        dock_pr = self.root.parent / (self.root.name + "-dock-pr.py")
+        dock_pr.write_text(
+            "import os, subprocess\n"
+            'subprocess.run(["git", "push", "-q", "origin", os.environ["SY_BRANCH"]], check=True)\n'
+            'print("PR_URL: https://example.invalid/pr/docker-1")\n',
+            encoding="utf-8",
+        )
+        try:
+            self.env["SY_TEST_REVISE_FIRST"] = "1"
+            self.write_config(["SY_TEST_ALLOWED", "SY_TEST_HOST_UID"], ["SY_TEST_REVISE_FIRST"])
+            cfg = (self.root / "shipyard.toml").read_text(encoding="utf-8")
+            cfg = cfg.replace(
+                "pr_command = []",
+                f"pr_command = {json.dumps([sys.executable, str(dock_pr)])}",
+                1,
+            )
+            cfg += (
+                "\n[adapters.advisor]\n"
+                'name = "host-advisor"\n'
+                'family = "advisor-host"\n'
+                f"command = {json.dumps([sys.executable, str(advisor)])}\n"
+                "timeout_s = 60\n"
+            )
+            (self.root / "shipyard.toml").write_text(cfg, encoding="utf-8")
+            result = self.run_sy("sling", "--packet", str(self.write_packet("task/docker-pr")), "--dock", "pr", "--json")
+            self.assertEqual(result.returncode, 0, f"stdout={result.stdout}\nstderr={result.stderr}")
+            payload = json.loads(result.stdout)
+            self.assertEqual(payload["status"], "accepted")
+            self.assertEqual(payload["advisor_calls"], 1)
+            self.assertEqual(payload["pr_url"], "https://example.invalid/pr/docker-1")
+            remote_readme = self.git("--git-dir", str(bare), "show", "refs/heads/task/docker-pr:README.md")
+            self.assertIn("round-1", remote_readme)
+            self.assertIn("advisor-seen", remote_readme)
+            self.assertEqual(self.git("rev-parse", "task/docker-pr"), payload["head_sha"])
+            self.assertFalse(any((self.root / ".shipyard" / "worktrees").iterdir()))
+        finally:
+            advisor.unlink(missing_ok=True)
+            dock_pr.unlink(missing_ok=True)
+            shutil.rmtree(bare, ignore_errors=True)
 
 
 if __name__ == "__main__":
