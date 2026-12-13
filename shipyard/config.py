@@ -130,11 +130,8 @@ def validate_config(config: dict[str, Any]) -> dict[str, Any]:
         elif k == "cpus":
             if isinstance(v, (int, float)):
                 cpu_val = float(v)
-            elif isinstance(v, str) and v.strip() and not v.strip().startswith("-"):
-                try:
-                    cpu_val = float(v.strip())
-                except ValueError as exc:
-                    raise ValueError("lanes.container.cpus must be a positive finite number") from exc
+            elif isinstance(v, str) and re.fullmatch(r"(?:[0-9]+(?:\.[0-9]+)?|\.[0-9]+)", v):
+                cpu_val = float(v)
             else:
                 raise ValueError("lanes.container.cpus must be a positive finite number")
             if not math.isfinite(cpu_val) or cpu_val <= 0:
@@ -143,8 +140,8 @@ def validate_config(config: dict[str, Any]) -> dict[str, Any]:
             if not isinstance(v, str) or not re.fullmatch(r"[1-9][0-9]*[bBkKmMgG]?", v):
                 raise ValueError("lanes.container.memory must match '<positive-int>[b|k|m|g]'")
         elif k in {"runtime", "image", "network"}:
-            if not isinstance(v, str) or not v.strip() or v.startswith("-"):
-                raise ValueError(f"lanes.container.{k} must be a non-empty string not starting with '-'")
+            if not isinstance(v, str) or not v.strip() or v != v.strip() or v.startswith("-"):
+                raise ValueError(f"lanes.container.{k} must be a non-empty string without surrounding whitespace or leading '-'")
             if k in {"image", "network"} and any(ch.isspace() for ch in v):
                 raise ValueError(f"lanes.container.{k} must not contain whitespace")
     if lanes["backend"] == "container" and not container.get("image"):

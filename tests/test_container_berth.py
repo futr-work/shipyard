@@ -1,6 +1,8 @@
 """End-to-end ContainerBerth coverage using a fake container runtime (no daemon needed)."""
 import copy
 import json
+import shutil
+import sqlite3
 import os
 import stat
 import sys
@@ -130,6 +132,12 @@ class ContainerBerthE2E(base.SyCliTests):
             {"image": "x", "memory": "0g"},
             {"image": "x", "memory": "4x"},
             {"image": "x", "memory": 512},
+            {"image": "x", "cpus": " 1.5 "},
+            {"image": "x", "cpus": "1_0"},
+            {"image": "x", "cpus": "+1"},
+            {"image": "x", "cpus": "1e2"},
+            {"image": "x", "runtime": " -foo"},
+            {"image": "x", "runtime": " docker"},
             {"image": "x", "network": "-v"},
             {"image": "x", "network": "host bridge"},
         ):
@@ -140,11 +148,122 @@ class ContainerBerthE2E(base.SyCliTests):
         validate_config(cfg)
 
 
+    def test_teardown_fetch_failure_fails_closed_in_sling_cli(self):
+        conflict_builder = self.root.parent / (self.root.name + "-conflict-builder.py")
+        conflict_builder.write_text(
+            "import subprocess\n"
+            "from pathlib import Path\n"
+            "Path(\"README.md\").write_text(\"accepted-work\\n\")\n"
+            "subprocess.run([\"git\", \"add\", \"README.md\"], check=True)\n"
+            "subprocess.run([\"git\", \"-c\", \"user.name=T\", \"-c\", \"user.email=t@e.i\", \"commit\", \"-qm\", \"work\"], check=True)\n"
+            f"root = Path({str(self.root)!r})\n"
+            "subprocess.run([\"git\", \"checkout\", \"-q\", \"-b\", \"task/sample\"], cwd=root, check=True)\n"
+            "(root / \"conflict.txt\").write_text(\"x\\n\")\n"
+            "subprocess.run([\"git\", \"add\", \"conflict.txt\"], cwd=root, check=True)\n"
+            "subprocess.run([\"git\", \"-c\", \"user.name=T\", \"-c\", \"user.email=t@e.i\", \"commit\", \"-qm\", \"conflict\"], cwd=root, check=True)\n"
+            "subprocess.run([\"git\", \"checkout\", \"-q\", \"main\"], cwd=root, check=True)\n",
+            encoding="utf-8",
+        )
+        try:
+            _, verifier = self.adapters(verdict_mode="accept")
+            self.write_config(conflict_builder, verifier)
+            cfg = (self.root / "shipyard.toml").read_text()
+            (self.root / "shipyard.toml").write_text(
+                cfg + f"\n[lanes]\nbackend = \"container\"\n[lanes.container]\nruntime = \"{self.fake}\"\nimage = \"test-image\"\n"
+            )
+            result = self.run_sy("sling", "--packet", str(self.packet()), "--dock", "local", "--json")
+            self.assertEqual(result.returncode, 1)
+            self.assertEqual(result.stderr, "", f"unexpected traceback on stderr: {result.stderr}")
+            payload = json.loads(result.stdout)
+            self.assertFalse(payload["ok"])
+            self.assertIn("failed to preserve lane branch task/sample", payload["error"])
+            self.assertIn("non-fast-forward", payload["error"])
+            receipts = list((self.root / ".shipyard" / "runs").glob("*/receipt.json"))
+            self.assertEqual(len(receipts), 1)
+            self.assertEqual(json.loads(receipts[0].read_text())["status"], "failed")
+            proj = json.loads((self.root / ".shipyard" / "projections" / "latest.json").read_text())
+            self.assertEqual(proj["entities"][0]["status"], "failed")
+            db = sqlite3.connect(self.root / ".shipyard" / "logbook.db")
+            try:
+                rows = db.execute("SELECT status FROM runs").fetchall()
+            finally:
+                db.close()
+            self.assertEqual(rows, [("failed",)])
+            lanes = list((self.root / ".shipyard" / "worktrees").iterdir())
+            self.assertEqual(len(lanes), 1)
+        finally:
+            conflict_builder.unlink(missing_ok=True)
+
+    def test_detached_head_fails_closed_and_preserves_commits(self):
+        detach_builder = self.root.parent / (self.root.name + "-detach-builder.py")
+        detach_builder.write_text(
+            "import subprocess\n"
+            "from pathlib import Path\n"
+            "subprocess.run([\"git\", \"checkout\", \"-q\", \"--detach\"], check=True)\n"
+            "Path(\"README.md\").write_text(\"detached-work\\n\")\n"
+            "subprocess.run([\"git\", \"add\", \"README.md\"], check=True)\n"
+            "subprocess.run([\"git\", \"-c\", \"user.name=T\", \"-c\", \"user.email=t@e.i\", \"commit\", \"-qm\", \"detached\"], check=True)\n",
+            encoding="utf-8",
+        )
+        try:
+            _, verifier = self.adapters(verdict_mode="accept")
+            self.write_config(detach_builder, verifier)
+            cfg = (self.root / "shipyard.toml").read_text()
+            (self.root / "shipyard.toml").write_text(
+                cfg + f"\n[lanes]\nbackend = \"container\"\n[lanes.container]\nruntime = \"{self.fake}\"\nimage = \"test-image\"\n"
+            )
+            result = self.run_sy("sling", "--packet", str(self.packet()), "--dock", "local", "--json")
+            self.assertEqual(result.returncode, 1)
+            payload = json.loads(result.stdout)
+            self.assertFalse(payload["ok"])
+            self.assertIn("branch_mismatch", payload["error"])
+            self.assertIn("detached-work", self.git("show", "task/sample:README.md"))
+        finally:
+            detach_builder.unlink(missing_ok=True)
+
+    def test_container_berth_dock_pr_with_relative_origin(self):
+        bare = self.root.parent / (self.root.name + "-origin.git")
+        self.git("init", "--bare", "-q", str(bare))
+        self.git("remote", "add", "origin", "../" + bare.name)
+        self.git("push", "-q", "origin", "main")
+        dock_pr = self.root.parent / (self.root.name + "-dock-pr.py")
+        dock_pr.write_text(
+            "import os, subprocess\n"
+            "subprocess.run([\"git\", \"push\", \"-q\", \"origin\", os.environ[\"SY_BRANCH\"]], check=True)\n"
+            "print(\"PR_URL: https://example.invalid/pr/1\")\n",
+            encoding="utf-8",
+        )
+        try:
+            builder, verifier = self.adapters(verdict_mode="accept")
+            self.write_config(builder, verifier)
+            cfg = (self.root / "shipyard.toml").read_text()
+            cfg = cfg.replace(
+                "pr_command = []",
+                f"pr_command = {json.dumps([sys.executable, str(dock_pr)])}",
+                1,
+            )
+            (self.root / "shipyard.toml").write_text(
+                cfg + f"\n[lanes]\nbackend = \"container\"\n[lanes.container]\nruntime = \"{self.fake}\"\nimage = \"test-image\"\n"
+            )
+            result = self.run_sy("sling", "--packet", str(self.packet()), "--dock", "pr", "--json")
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            payload = json.loads(result.stdout)
+            self.assertEqual(payload["status"], "accepted")
+            self.assertEqual(payload["pr_url"], "https://example.invalid/pr/1")
+            remote_head = self.git("--git-dir", str(bare), "rev-parse", "refs/heads/task/sample")
+            self.assertEqual(remote_head, payload["head_sha"])
+        finally:
+            dock_pr.unlink(missing_ok=True)
+            shutil.rmtree(bare, ignore_errors=True)
+
 _own = {
     "test_sling_in_container_lane",
     "test_teardown_fails_closed_and_keeps_lane_on_fetch_error",
     "test_provision_cleans_up_partial_lane_on_failure",
     "test_requires_image_and_config_validation",
+    "test_teardown_fetch_failure_fails_closed_in_sling_cli",
+    "test_detached_head_fails_closed_and_preserves_commits",
+    "test_container_berth_dock_pr_with_relative_origin",
 }
 for _name in dir(base.SyCliTests):
     if _name.startswith("test_") and _name not in _own:

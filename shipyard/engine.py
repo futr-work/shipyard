@@ -375,6 +375,11 @@ def run_formula(
             _check_digest(packet_file, digest)
             if git(worktree, "status", "--porcelain").stdout.strip():
                 raise RunError("unclean_worktree: builder left uncommitted changes")
+            current_ref = git(worktree, "symbolic-ref", "-q", "HEAD", check=False).stdout.strip()
+            if current_ref != f"refs/heads/{packet['branch']}":
+                raise RunError(
+                    f"branch_mismatch: builder left checkout on {current_ref or 'detached HEAD'} instead of refs/heads/{packet['branch']}"
+                )
             head = git(worktree, "rev-parse", "HEAD").stdout.strip()
             if head == base_sha:
                 raise RunError("builder did not advance HEAD")
@@ -510,6 +515,14 @@ def run_formula(
                     config["dock"]["pr_command"], worktree, "pr", {"branch": packet["branch"], "base_branch": packet["base_branch"], "base_sha": final_receipt["base_sha"], "head_sha": final_receipt["head_sha"], "title": packet.get("title", packet["objective"]), "body_file": str(run_dir / "body.md"), "pr_url": "", "run_id": run_id, "packet_id": packet["packet_id"]}
                 )
 
+        if handle is not None:
+            active_handle = handle
+            handle = None
+            try:
+                berth.teardown(active_handle, keep=keep_worktree, failed=False)
+            except BerthError as exc:
+                raise RunError(str(exc)) from exc
+
         final_receipt["memory_record"] = logbook.commit_memory(
             packet["packet_id"],
             "receipt",
@@ -525,19 +538,33 @@ def run_formula(
         return final_receipt
     except Exception as exc:
         run_failed = True
+        failure_head = (
+            git(worktree, "rev-parse", "HEAD", check=False).stdout.strip() or "0" * 40
+            if worktree.exists()
+            else "0" * 40
+        )
+        failure_reason = str(exc)
+        raise_exc: Exception = exc
+        if handle is not None:
+            active_handle = handle
+            handle = None
+            try:
+                berth.teardown(active_handle, keep=keep_worktree, failed=True)
+            except BerthError as td_exc:
+                failure_reason = f"{exc}; {td_exc}"
+                raise_exc = RunError(failure_reason)
         if reserved and logbook.db:
             try:
                 run_dir.mkdir(parents=True, exist_ok=True)
                 failure = _receipt(
                     run_id, packet, "failed",
-                    git(worktree, "rev-parse", "HEAD", check=False).stdout.strip() or "0" * 40
-                    if worktree.exists() else "0" * 40,
+                    failure_head,
                     locals().get("base_sha", "0" * 40), total_cost,
-                    producer_family, verifier_family, str(exc),
+                    producer_family, verifier_family, failure_reason,
                     round(max(0.0, time.monotonic() - started), 3), forced_overrides,
                     advisor_calls,
                 )
-                failure["reason"] = str(exc)
+                failure["reason"] = failure_reason
                 (run_dir / "receipt.json").write_text(
                     json.dumps(failure, indent=2) + "\n", encoding="utf-8"
                 )
@@ -545,8 +572,12 @@ def run_formula(
                 write_projection(root / ".shipyard", run_id, "failed", "partial", 1)
             except sqlite3.Error:
                 pass
-        raise
+        if raise_exc is exc:
+            raise
+        raise raise_exc from exc
     finally:
-        if handle is not None:
-            berth.teardown(handle, keep=keep_worktree, failed=run_failed)
-        logbook.close()
+        try:
+            if handle is not None:
+                berth.teardown(handle, keep=keep_worktree, failed=run_failed)
+        finally:
+            logbook.close()

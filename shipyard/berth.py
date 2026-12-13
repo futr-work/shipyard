@@ -102,7 +102,12 @@ class ContainerBerth(WorktreeBerth):
             _git(self.root, "clone", "--quiet", "--no-hardlinks", "--branch", base_branch, str(self.root), str(path))
             origin = _git(self.root, "remote", "get-url", "origin", check=False)
             if origin.returncode == 0 and origin.stdout.strip():
-                _git(path, "remote", "set-url", "origin", origin.stdout.strip())
+                origin_url = origin.stdout.strip()
+                if not origin_url.startswith(("/", "~")) and "://" not in origin_url and ":" not in origin_url.split("/", 1)[0]:
+                    candidate = (self.root / origin_url).resolve()
+                    if candidate.exists():
+                        origin_url = str(candidate)
+                _git(path, "remote", "set-url", "origin", origin_url)
             else:
                 _git(path, "remote", "remove", "origin")
             _git(path, "checkout", "-q", "-b", branch)
@@ -137,9 +142,10 @@ class ContainerBerth(WorktreeBerth):
         tip = _git(handle.path, "rev-parse", "HEAD", check=False).stdout.strip() if handle.path.exists() else ""
         if tip and tip != handle.base_sha:
             # Preserve the lane's commits in the main repo before removing the clone.
-            fetched = _git(self.root, "fetch", "--quiet", str(handle.path), f"{handle.branch}:{handle.branch}", check=False)
-            if fetched.returncode != 0:
-                detail = (fetched.stderr or fetched.stdout).strip()
+            fetched = _git(self.root, "fetch", str(handle.path), f"HEAD:refs/heads/{handle.branch}", check=False)
+            preserved = _git(self.root, "rev-parse", "--verify", "--quiet", f"refs/heads/{handle.branch}", check=False).stdout.strip()
+            if fetched.returncode != 0 or preserved != tip:
+                detail = (fetched.stderr or fetched.stdout).strip() or f"expected {tip}, got {preserved or 'missing'}"
                 raise BerthError(f"failed to preserve lane branch {handle.branch} (lane kept at {handle.path}): {detail}")
         shutil.rmtree(handle.path, ignore_errors=True)
 
