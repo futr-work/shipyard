@@ -12,7 +12,7 @@ import uuid
 from pathlib import Path
 from typing import Any
 
-from .adapters import run_adapter, scrubbed_env
+from .adapters import RUNTIME_ENV_ALLOW, run_adapter, scrubbed_env
 from .berth import BerthError, get_berth
 from .config import load_config
 from .gates import (
@@ -196,18 +196,22 @@ def _run_advisor(
 
 
 def _run_pre_outfit(
-    packet: dict[str, Any], worktree: Path, round_number: int
+    packet: dict[str, Any], worktree: Path, round_number: int, wrap: Any = None
 ) -> str:
     environment = scrubbed_env()
     environment["SY_ROUND"] = str(round_number)
+    proc_env = environment
+    if wrap is not None:
+        proc_env = {**environment, **{k: v for k, v in os.environ.items() if k in RUNTIME_ENV_ALLOW}}
     for command in packet["pre_outfit"]:
         argv = shlex.split(command) if isinstance(command, str) else command
         if not argv:
             raise RunError("pre_outfit command must not be empty")
+        run_argv = wrap(argv, environment) if wrap is not None else argv
         result = subprocess.run(
-            argv,
+            run_argv,
             cwd=worktree,
-            env=environment,
+            env=proc_env,
             shell=False,
             capture_output=True,
             text=True,
@@ -388,7 +392,7 @@ def run_formula(
 
             diff_path = run_dir / f"diff-{round_number}.patch"
             diff_path.write_text(git(worktree, "diff", f"{base_sha}..{head}").stdout, encoding="utf-8")
-            outfit_failure = _run_pre_outfit(packet, worktree, round_number)
+            outfit_failure = _run_pre_outfit(packet, worktree, round_number, wrap=_wrap(berth, handle, run_dir))
             if outfit_failure:
                 feedback = "PRE_OUTFIT FAILED:\n" + outfit_failure
                 advisor_pending = True

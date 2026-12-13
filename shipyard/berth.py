@@ -1,7 +1,8 @@
 """Lane Runtime (Berth): where a voyage's isolated checkout lives (RFC #9).
 
-Backends: ``worktree`` (local git worktree) and ``container`` (clean local clone, adapters run
-in an ephemeral rootless-by-default container with explicit limits). Kubernetes is intentionally
+Backends: ``worktree`` (local git worktree) and ``container`` (clean local clone; builder,
+pre_outfit, and verifier run in an ephemeral rootless-by-default container with explicit
+limits; optional advisor and dock hooks remain host-side). Kubernetes is intentionally
 not a backend.
 """
 
@@ -14,11 +15,13 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Protocol
 
+from .adapters import RUNTIME_ENV_ALLOW
+
 BACKENDS = ("worktree", "container")
 
 
 class BerthError(RuntimeError):
-    """Raised for Berth provisioning failures."""
+    """Raised for Berth provisioning or teardown failures."""
 
 
 @dataclass(frozen=True)
@@ -73,11 +76,13 @@ HOST_ONLY_ENV = frozenset({"PATH", "HOME", "TMPDIR", "PYTHONPATH", "VIRTUAL_ENV"
 
 
 class ContainerBerth(WorktreeBerth):
-    """Clean ``git clone`` lane; adapters run inside an ephemeral container.
+    """Clean ``git clone`` lane; builder, pre_outfit, and verifier run in an ephemeral container.
 
     The lane and run dir are bind-mounted at the same absolute paths, so SY_* paths stay valid.
     Network is off unless ``network`` is set explicitly. Only variables already scrubbed by
-    ``scrubbed_env`` (plus ``env_allow``) are forwarded, by name, never on the command line.
+    ``scrubbed_env`` (plus ``env_allow``, excluding runtime connection variables and host-only
+    path variables unless explicitly allowed) are forwarded by name. Optional advisor
+    (read-only verified) and dock hooks remain host-side by design.
     """
 
     def __init__(self, root: Path, options: dict | None = None):
@@ -93,14 +98,19 @@ class ContainerBerth(WorktreeBerth):
         path.parent.mkdir(parents=True, exist_ok=True)
         if _git(self.root, "show-ref", "--verify", "--quiet", f"refs/heads/{branch}", check=False).returncode == 0:
             raise BerthError(f"branch already exists: {branch} (left by an earlier run; delete it with `git branch -D {branch}` or use a new branch)")
-        _git(self.root, "clone", "--quiet", "--no-hardlinks", "--branch", base_branch, str(self.root), str(path))
-        origin = _git(self.root, "remote", "get-url", "origin", check=False)
-        if origin.returncode == 0 and origin.stdout.strip():
-            _git(path, "remote", "set-url", "origin", origin.stdout.strip())
-        else:
-            _git(path, "remote", "remove", "origin")
-        _git(path, "checkout", "-q", "-b", branch)
-        return LaneHandle(run_id, path, branch, _git(path, "rev-parse", "HEAD").stdout.strip())
+        try:
+            _git(self.root, "clone", "--quiet", "--no-hardlinks", "--branch", base_branch, str(self.root), str(path))
+            origin = _git(self.root, "remote", "get-url", "origin", check=False)
+            if origin.returncode == 0 and origin.stdout.strip():
+                _git(path, "remote", "set-url", "origin", origin.stdout.strip())
+            else:
+                _git(path, "remote", "remove", "origin")
+            _git(path, "checkout", "-q", "-b", branch)
+            base_sha = _git(path, "rev-parse", "HEAD").stdout.strip()
+        except Exception:
+            shutil.rmtree(path, ignore_errors=True)
+            raise
+        return LaneHandle(run_id, path, branch, base_sha)
 
     def wrapper(self, handle: LaneHandle, run_dir: Path, env_allow: tuple[str, ...] | list[str] = ()):
         o = self.options
@@ -113,6 +123,8 @@ class ContainerBerth(WorktreeBerth):
             if "HOME" not in explicit:
                 cmd += ["-e", "HOME=/tmp"]
             for name in sorted(env):
+                if name in RUNTIME_ENV_ALLOW:
+                    continue
                 if name in HOST_ONLY_ENV and name not in explicit:
                     continue
                 cmd += ["-e", name]
@@ -124,8 +136,11 @@ class ContainerBerth(WorktreeBerth):
             return
         tip = _git(handle.path, "rev-parse", "HEAD", check=False).stdout.strip() if handle.path.exists() else ""
         if tip and tip != handle.base_sha:
-            # Preserve the lane's commits in the main repo, like a worktree branch would.
-            _git(self.root, "fetch", "--quiet", str(handle.path), f"{handle.branch}:{handle.branch}", check=False)
+            # Preserve the lane's commits in the main repo before removing the clone.
+            fetched = _git(self.root, "fetch", "--quiet", str(handle.path), f"{handle.branch}:{handle.branch}", check=False)
+            if fetched.returncode != 0:
+                detail = (fetched.stderr or fetched.stdout).strip()
+                raise BerthError(f"failed to preserve lane branch {handle.branch} (lane kept at {handle.path}): {detail}")
         shutil.rmtree(handle.path, ignore_errors=True)
 
 
