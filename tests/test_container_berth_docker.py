@@ -75,10 +75,21 @@ head = subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip()
 print(f"BUILDER_COMMIT: {head}")
 """
 
+PRE_OUTFIT_SCRIPT = """import os
+from pathlib import Path
+
+assert sorted(os.listdir("/sys/class/net")) == ["lo"], "pre_outfit not network-isolated"
+assert "GITHUB_TOKEN" not in os.environ, "ambient token leaked to pre_outfit"
+assert "DOCKER_HOST" not in os.environ, "runtime env leaked to pre_outfit"
+assert os.environ.get("HOME") == "/tmp", f"unexpected pre_outfit HOME: {os.environ.get('HOME')}"
+assert Path("README.md").exists(), "lane checkout missing in pre_outfit"
+"""
+
 VERIFIER_SCRIPT = """import os, sys
 from pathlib import Path
 
 assert "GITHUB_TOKEN" not in os.environ, "ambient token leaked to verifier"
+assert "DOCKER_HOST" not in os.environ, "runtime env leaked to verifier"
 assert "SY_TEST_ALLOWED" not in os.environ, "builder env_allow leaked to verifier"
 diff_text = Path(os.environ["SY_DIFF_FILE"]).read_text(encoding="utf-8")
 assert "round-" in diff_text, f"expected diff content, got: {diff_text!r}"
@@ -140,8 +151,9 @@ class ContainerBerthRealDockerTests(unittest.TestCase):
         adapters = self.root / "adapters"
         adapters.mkdir()
         (adapters / "builder.py").write_text(BUILDER_SCRIPT, encoding="utf-8")
+        (adapters / "pre_outfit.py").write_text(PRE_OUTFIT_SCRIPT, encoding="utf-8")
         (adapters / "verifier.py").write_text(VERIFIER_SCRIPT, encoding="utf-8")
-        self.git("add", "README.md", "adapters/builder.py", "adapters/verifier.py")
+        self.git("add", "README.md", "adapters/builder.py", "adapters/pre_outfit.py", "adapters/verifier.py")
         self.git("-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-m", "base")
 
     def tearDown(self) -> None:
@@ -197,7 +209,7 @@ objective = "Verify ContainerBerth against a live Docker daemon."
 branch = {json.dumps(branch)}
 base_branch = "main"
 target_files = ["README.md"]
-pre_outfit = ["true"]
+pre_outfit = ["python3 adapters/pre_outfit.py"]
 """,
             encoding="utf-8",
         )
@@ -213,7 +225,7 @@ pre_outfit = ["true"]
         )
 
     def test_real_docker_sling_accept_and_isolation(self) -> None:
-        self.write_config(["SY_TEST_ALLOWED", "SY_TEST_HOST_UID"])
+        self.write_config(["SY_TEST_ALLOWED", "SY_TEST_HOST_UID", "DOCKER_HOST"])
         result = self.run_sy("sling", "--packet", str(self.write_packet("task/docker-accept")), "--dock", "local", "--json")
         self.assertEqual(result.returncode, 0, f"stdout={result.stdout}\nstderr={result.stderr}")
         payload = json.loads(result.stdout)
