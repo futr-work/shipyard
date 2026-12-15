@@ -79,6 +79,21 @@ Once you configure `[adapters.builder]` and `[adapters.verifier]` in `shipyard.t
 bin/sy sling --packet examples/packets/sample-order.toml --dock local
 ```
 
+## Shipbroker Layer (`sy commission` & `sy launch`)
+
+[`futr-work/shipbroker`](https://github.com/futr-work/shipbroker) is the open packaging, Classification Society, and marketplace layer built on top of Shipyard. Shipbroker defines portable `ship.yaml` blueprints, while Shipyard provides the `sy` runtime, Berths, Gates, and Logbook underneath.
+
+- **Browse 12 Free Pipeline Ships & Commercial Listings:** [Shipbroker Directory](https://futr-work.github.io/shipbroker/)
+- **Draft a New Ship in Plain English:** [Interactive Ship Maker](https://futr-work.github.io/shipbroker/maker.html)
+- **Commission & Launch Any Shipbroker Package in Shipyard:**
+
+```bash
+bin/sy commission /path/to/shipbroker/examples/tugboat-pr-babysitter --dest .harbor/tugboat --json
+bin/sy launch .harbor/tugboat --dry-run --json
+```
+
+`sy commission` compiles `ship.yaml` into Shipyard's native `pack.v1.json`, initializes `.shipyard/logbook.db` with a commissioning receipt, and runs offline Sea Trials before launch.
+
 Use `--dock pr` to invoke your configured `[dock].pr_command` automatically on `OPERATOR_VERDICT: ACCEPT`, or `--dock merge` when your dock command merges accepted commits.
 
 **5. Inspect live Yard status, Radar signals, and the Logbook:**
