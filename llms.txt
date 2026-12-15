@@ -11,6 +11,7 @@ guide/04-constraint-management-and-real-shipyard-ops.md — naval shipyard const
 spec/overview.md — how the eight contracts compose and where authority stops.
 spec/schemas/node.v1.schema.json — Shipyard identity and hierarchy contract.
 spec/schemas/pack.v1.schema.json — portable Ship or Domain Shipyard blueprint contract.
+shipyard/broker.py — `sy commission` / `sy launch`: compiles a Shipbroker ship.v1 package (github.com/futr-work/shipbroker, the packaging layer above Shipyard) into a pack.v1 Harbor.
 spec/schemas/radar.v1.schema.json — Radar signal and suggested action contract.
 spec/schemas/task-packet.v1.schema.json — durable Order identity and claim contract.
 spec/schemas/formula.v1.schema.json — repeatable Formula DAG and telemetry contract.

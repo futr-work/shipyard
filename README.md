@@ -295,6 +295,23 @@ Run via `./bin/sy` (zero install) or `sy` (after `pip install -e .`):
 | `sy logbook search QUERY [--scope S] [--limit N] [--json]` | Search Logbook entries using SQLite FTS/token lookup. |
 | `sy logbook stats [--json]` | Show Logbook counts by kind and scope. |
 | `sy logbook commit --scope S --kind K --idempotency-key KEY --content TEXT [--json]` | Idempotently commit a structured fact, receipt, lesson, or quarantine record. |
+| `sy commission PACKAGE [--dest DIR] [--force] [--json]` | Commission a Shipbroker `ship.v1` package into a Harbor: check its sections, rerun its sea trials, and compile it into a `pack.v1`. |
+| `sy launch HARBOR_DIR [--dry-run] [--json]` | Launch a commissioned Harbor. |
+
+---
+
+## Shipbroker: the Packaging Layer
+
+[Shipbroker](https://github.com/futr-work/shipbroker) sits on top of Shipyard. Shipbroker owns how a Ship is described and trusted: the `ship.v1` manifest, the vessel taxonomy, the Classification Society validator, and the signed registry. Shipyard owns how it runs: the `sy` Formula engine, its five gates, Berths, cross-family verification, and the Logbook.
+
+A Ship crosses from one layer to the other with two commands:
+
+```bash
+sy commission path/to/ship-package --dest .harbors/my-ship   # check ship.v1, rerun sea trials, compile pack.v1
+sy launch .harbors/my-ship
+```
+
+Shipbroker never runs a Ship, and Shipyard never defines one; `pack.v1` is the contract between them.
 
 ---
 
@@ -328,6 +345,7 @@ The CI workflow lives in [`.github/workflows/ci.yml`](.github/workflows/ci.yml);
 | | [`guide/03-drydock-and-skunkworks.md`](guide/03-drydock-and-skunkworks.md) | Canary promotion, shallow forks, and competing engine benchmarks. |
 | | [`guide/04-constraint-management-and-real-shipyard-ops.md`](guide/04-constraint-management-and-real-shipyard-ops.md) | Naval constraint management translated to multi-agent engineering. |
 | **Contracts** | [`spec/overview.md`](spec/overview.md) | How the eight JSON schemas compose end-to-end. |
+| **Ship packaging** | [`futr-work/shipbroker`](https://github.com/futr-work/shipbroker) | The `ship.v1` standard, vessel taxonomy, classification, and registry that `sy commission` consumes. |
 | **Examples** | [`examples/`](examples/) | Validated schema fixtures, `shipyard.toml`, sample Orders, Packs, and Radar feeds. |
 | **Agent Index** | [`llms.txt`](llms.txt) & [`AGENTS.md`](AGENTS.md) | Compact entrypoint and contributor rules for coding agents. |
 | **Skunkworks** | [`skunkworks/README.md`](skunkworks/README.md) | Experimental engines, pluggable Berths, and Bridge renderers competing against the Conformance Suite. |
