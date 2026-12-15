@@ -19,6 +19,7 @@
 
 <p>
   <a href="#get-it-running">Quickstart</a> ·
+  <a href="#shipbroker--managed-harbor-integration">Shipbroker &amp; Harbor</a> ·
   <a href="#why-shipyard">Why Shipyard</a> ·
   <a href="#30000ft-architecture">Architecture</a> ·
   <a href="#closed-loop-voyage">Closed-Loop Voyage</a> ·
@@ -79,22 +80,38 @@ Once you configure `[adapters.builder]` and `[adapters.verifier]` in `shipyard.t
 bin/sy sling --packet examples/packets/sample-order.toml --dock local
 ```
 
-## Shipbroker Layer (`sy commission` & `sy launch`)
+## Shipbroker & Managed Harbor Integration (`sy commission`, `sy launch`, `sy berth join`)
 
-[`futr-work/shipbroker`](https://github.com/futr-work/shipbroker) is the open packaging, Classification Society, and marketplace layer built on top of Shipyard. Shipbroker defines portable `ship.yaml` blueprints, while Shipyard provides the `sy` runtime, Berths, Gates, and Logbook underneath.
+Shipyard is the open runtime underneath the **futr.work** three-layer stack:
 
-- **Browse 12 Free Pipeline Ships & Commercial Listings:** [Shipbroker Directory](https://futr-work.github.io/shipbroker/)
-- **Draft a New Ship in Plain English:** [Interactive Ship Maker](https://futr-work.github.io/shipbroker/maker.html)
-- **Commission & Launch Any Shipbroker Package in Shipyard:**
+1. **[Shipbroker](https://github.com/futr-work/shipbroker) (`https://ships.futr.work`)** — Portable `ship.v1` / `listing.v1` blueprints, automated Classification Society, and [Interactive Ship Maker](https://ships.futr.work/maker.html) (with the [Magic Shipbuilder Master Prompt](https://github.com/futr-work/shipbroker/blob/main/docs/MAGIC-SHIPBUILDER-PROMPT.md)).
+2. **Shipyard (`bin/sy`, this repo)** — Zero-dependency runtime, isolated Berths (`WorktreeBerth` / `ContainerBerth`), 5 fail-closed Gates, and SQLite Logbook.
+3. **Managed Harbor (`https://app.futr.work`)** — Hosted control plane for commissioning Ships, hot-swapping AI models, managing charters, and attaching your own VPS or workstation as a Bring-Your-Own-Berth (BYOB) runner.
+
+- **Browse Verified Free & Commercial Ships:** [Shipbroker Directory (`ships.futr.work`)](https://ships.futr.work/)
+- **Draft a New Ship in Plain English:** [Ship Maker (`ships.futr.work/maker.html`)](https://ships.futr.work/maker.html)
+- **Open Managed Harbor:** [futr.work Harbor (`app.futr.work`)](https://app.futr.work)
+
+**Commission & launch any Shipbroker package locally:**
 
 ```bash
 bin/sy commission /path/to/shipbroker/examples/tugboat-pr-babysitter --dest .harbor/tugboat --json
 bin/sy launch .harbor/tugboat --dry-run --json
 ```
 
-`sy commission` compiles `ship.yaml` into Shipyard's native `pack.v1.json`, initializes `.shipyard/logbook.db` with a commissioning receipt, and runs offline Sea Trials before launch.
+`sy commission` compiles `ship.yaml` into Shipyard's native `pack.v1.json`, initializes `.shipyard/logbook.db` with a commissioning receipt, and runs offline Sea Trials before launch. Use `--dock pr` to invoke your configured `[dock].pr_command` automatically on `OPERATOR_VERDICT: ACCEPT`, or `--dock merge` when your dock command merges accepted commits.
 
-Use `--dock pr` to invoke your configured `[dock].pr_command` automatically on `OPERATOR_VERDICT: ACCEPT`, or `--dock merge` when your dock command merges accepted commits.
+**Attach your own VPS or Mac as a BYOB Berth to `app.futr.work` (secrets never leave your machine):**
+
+```bash
+bin/sy berth join \
+  --harbor-url https://app.futr.work \
+  --berth-id <BERTH_ID_FROM_HARBOR> \
+  --berth-name my-berth-01 \
+  --token <ONE_TIME_BERTH_TOKEN>
+```
+
+`sy berth join` pulls queued runs over HTTPS, executes them inside local isolated Berths with your local credentials, scrubs secret material before reporting, and syncs multi-port Logbook receipts back to your Harbor.
 
 **5. Inspect live Yard status, Radar signals, and the Logbook:**
 
@@ -306,6 +323,9 @@ Run via `./bin/sy` (zero install) or `sy` (after `pip install -e .`):
 | `sy sling --packet FILE [--dock local\|pr\|merge] [--dry-run] [--keep-worktree] [--json]` | Execute the closed-loop Formula (alias: `sy run`). Supports `--force --force-reason "..."` with full audit logging. |
 | `sy status [--limit N] [--config PATH] [--json]` | Emit current Yard status and latest `projection.v1` Bridge snapshot. |
 | `sy radar scan --feed URI_OR_PATH --inventory FILE [--emit-orders-dir DIR] [--allow-remote] [--json]` | Match bounded JSON/Atom/RSS feeds against inventory; emit Tier 1–2 Orders or Tier 3 Drydock briefs. |
+| `sy commission PATH [--dest DIR] [--json]` | Compile a Shipbroker `ship.yaml` package into `pack.v1.json`, initialize Logbook, and verify Sea Trials. |
+| `sy launch DIR [--dry-run] [--json]` | Launch a commissioned Ship package inside an isolated Berth. |
+| `sy berth join --harbor-url URL --berth-id ID --berth-name NAME --token TOKEN [--once]` | Attach a local VPS or workstation to Managed Harbor (`app.futr.work`) as a BYOB Berth with local-only secrets and multi-port Logbook sync. |
 | `sy logbook list [--scope S] [--kind K] [--limit N] [--json]` | List admitted Logbook entries (`fact`, `receipt`, `lesson`, `quarantine`). |
 | `sy logbook search QUERY [--scope S] [--limit N] [--json]` | Search Logbook entries using SQLite FTS/token lookup. |
 | `sy logbook stats [--json]` | Show Logbook counts by kind and scope. |
