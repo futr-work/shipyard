@@ -77,6 +77,15 @@ def parser() -> argparse.ArgumentParser:
     commit.add_argument("--kind", required=True, choices=("fact", "receipt", "lesson", "quarantine"))
     commit.add_argument("--idempotency-key", required=True)
     commit.add_argument("--content", required=True)
+    commission = sub.add_parser("commission")
+    commission.add_argument("package")
+    commission.add_argument("--dest", default=None)
+    commission.add_argument("--force", action="store_true")
+    commission.add_argument("--json", action="store_true")
+    launch = sub.add_parser("launch")
+    launch.add_argument("harbor_dir")
+    launch.add_argument("--dry-run", action="store_true")
+    launch.add_argument("--json", action="store_true")
     return root
 
 
@@ -126,6 +135,16 @@ def main(argv: list[str] | None = None) -> int:
             from .config import load_config
             load_config(config_path, allow_default=not config_explicit)
             result = radar_scan(args.feed, args.inventory, allow_remote=args.allow_remote, orders_dir=args.emit_orders_dir)
+            output(result, args.json)
+            return 0
+        if args.command == "commission":
+            from .broker import commission_ship
+            result = commission_ship(args.package, args.dest, args.force)
+            output(result, args.json)
+            return 0
+        if args.command == "launch":
+            from .broker import launch_ship
+            result = launch_ship(args.harbor_dir, args.dry_run)
             output(result, args.json)
             return 0
         if args.command in {"sling", "run"}:
