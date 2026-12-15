@@ -8,6 +8,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+from .berth import BerthError
+from .berth_join import BerthJoinError, HarborHttpError, join_berth
 from .config import render_default_config
 from .engine import RunError, run_formula
 from .logbook import Logbook
@@ -86,6 +88,24 @@ def parser() -> argparse.ArgumentParser:
     launch.add_argument("harbor_dir")
     launch.add_argument("--dry-run", action="store_true")
     launch.add_argument("--json", action="store_true")
+    berth = sub.add_parser("berth")
+    berth_sub = berth.add_subparsers(dest="berth_command", required=True)
+    berth_join = berth_sub.add_parser("join")
+    berth_join.add_argument("--harbor-url", required=True)
+    berth_join.add_argument("--berth-name", required=True)
+    berth_join.add_argument("--token", default=None)
+    berth_join.add_argument("--berth-id", default=None)
+    berth_join.add_argument("--login-email", default=None)
+    berth_join.add_argument("--login-password", default=None)
+    berth_join.add_argument("--org", default=None)
+    berth_join.add_argument("--ship-dir", default=None)
+    berth_join.add_argument("--secrets-file", default=None)
+    berth_join.add_argument("--backend", choices=("worktree", "container"), default="worktree")
+    berth_join.add_argument("--state-dir", default=None)
+    berth_join.add_argument("--once", action="store_true")
+    berth_join.add_argument("--poll-interval", type=float, default=5.0)
+    berth_join.add_argument("--container-runtime", default="docker")
+    berth_join.add_argument("--json", action="store_true")
     return root
 
 
@@ -147,6 +167,27 @@ def main(argv: list[str] | None = None) -> int:
             result = launch_ship(args.harbor_dir, args.dry_run)
             output(result, args.json)
             return 0
+        if args.command == "berth":
+            if args.berth_command == "join":
+                result = join_berth(
+                    harbor_url=args.harbor_url,
+                    berth_name=args.berth_name,
+                    token=args.token,
+                    berth_id=args.berth_id,
+                    login_email=args.login_email,
+                    login_password=args.login_password,
+                    org=args.org,
+                    ship_dir=args.ship_dir,
+                    secrets_file=args.secrets_file,
+                    backend=args.backend,
+                    state_dir=args.state_dir,
+                    once=args.once,
+                    poll_interval=args.poll_interval,
+                    container_runtime=args.container_runtime,
+                )
+                output(result, args.json)
+                return 0
+            raise ValueError(f"unknown berth command: {args.berth_command}")
         if args.command in {"sling", "run"}:
             if args.force and not args.force_reason.strip():
                 raise RunError("--force requires --force-reason")
@@ -183,7 +224,7 @@ def main(argv: list[str] | None = None) -> int:
             return 0
         finally:
             book.close()
-    except (OSError, ValueError, KeyError, IndexError, subprocess.SubprocessError, RunError) as exc:
+    except (OSError, ValueError, KeyError, IndexError, subprocess.SubprocessError, RunError, BerthError, BerthJoinError, HarborHttpError) as exc:
         if getattr(args, "json", False):
             print(json.dumps({"ok": False, "error": str(exc)}))
         else:
