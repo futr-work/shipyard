@@ -390,3 +390,13 @@ The CI workflow lives in [`.github/workflows/ci.yml`](.github/workflows/ci.yml);
 <p align="center">
   MIT Licensed · Stewarded by <a href="https://futr.work">futr.work</a> · Built for teams and agents that ship past <code>git merge</code>.
 </p>
+
+### Offline container workloads
+
+For a trusted local package, include a listing.json with the full package_id and an optional
+offline_workload in the ship manifest. Supply image (local sha256 image ID), command
+(argv) and network ("none"). Commission locally, then use the container backend with
+--ship-dir set to the commissioned directory. Keep credentials and unrelated files outside
+that directory. The package owns its command, and the pulled job must agree with it.
+A queue can set requires_local_package on the execution spec to refuse ephemeral
+execution. Sea trials remain independent of workload execution.

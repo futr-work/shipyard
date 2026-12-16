@@ -91,5 +91,54 @@ class ShipbrokerBridgeTests(unittest.TestCase):
             self.assertEqual(rc_launch, 0)
 
 
+class OfflineWorkloadTests(unittest.TestCase):
+    def test_bind_offline_workload(self):
+        from shipyard.broker import compile_ship_to_pack, load_ship_manifest
+        from shipyard.berth_join import _offline_spec
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            with self.assertRaises(ValueError):
+                _offline_spec(root, {}, {"requires_local_package": True}, "container")
+            (root / "ship.yaml").write_text(SAMPLE_SHIP_YAML)
+            manifest, _ = load_ship_manifest(root)
+            local = {"image": "sha256:" + "a" * 64, "command": ["run"], "network": "none"}
+            manifest["offline_workload"] = local
+            manifest["rigging"]["secret_slots"] = []
+            pack = compile_ship_to_pack(manifest)
+            self.assertEqual(pack["runtime_profile"]["offline_workload"], local)
+            (root / "pack.v1.json").write_text(json.dumps(pack))
+            (root / "ship.yaml").unlink()
+            (root / "ship.json").write_text(json.dumps(manifest))
+            ship = {"package_id": "@example/sample-tugboat"}
+            with self.assertRaisesRegex(ValueError, "valid listing.json"):
+                _offline_spec(root, ship, local, "container")
+            (root / "listing.json").write_text("{")
+            with self.assertRaisesRegex(ValueError, "valid listing.json"):
+                _offline_spec(root, ship, local, "container")
+            (root / "listing.json").write_text(json.dumps(ship))
+            manifest["rigging"]["secret_slots"] = [{"name": "LOCAL"}]
+            (root / "ship.json").write_text(json.dumps(manifest))
+            with self.assertRaisesRegex(ValueError, "empty local secret slots"):
+                _offline_spec(root, ship, local, "container")
+            manifest["rigging"]["secret_slots"] = []
+            (root / "ship.json").write_text(json.dumps(manifest))
+            self.assertEqual(_offline_spec(root, ship, local, "container"), local)
+            for spec in [dict(local, image="latest"), dict(local, network="bridge"),
+                         dict(local, command=["different"]), dict(local, sea_trials=[["other"]])]:
+                with self.assertRaises(ValueError):
+                    _offline_spec(root, ship, spec, "container")
+            with self.assertRaises(ValueError):
+                _offline_spec(root, ship, local, "worktree")
+            with self.assertRaises(ValueError):
+                _offline_spec(root, {"package_id": "@other/sample-tugboat"}, local, "container")
+            manifest["offline_workload"] = dict(local, command=[])
+            with self.assertRaises(ValueError):
+                compile_ship_to_pack(manifest)
+            (root / "ship.json").write_text(json.dumps(manifest))
+            with self.assertRaises(ValueError):
+                _offline_spec(root, ship, local, "container")
+
+
 if __name__ == "__main__":
     unittest.main()
