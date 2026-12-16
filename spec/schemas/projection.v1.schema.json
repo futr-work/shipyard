@@ -5,6 +5,103 @@
   "type": "object",
   "required": ["schema_version", "observed_at", "spaces", "entities", "conduits", "pulses", "coverage"],
   "properties": {
-    "schema_version": {"type": "string", "const": "projection.v1"}, "observed_at": {"type": "string", "format": "date-time"}, "spaces": {"type": "array", "items": {"type": "object"}}, "entities": {"type": "array", "items": {"type": "object"}}, "conduits": {"type": "array", "items": {"type": "object"}}, "pulses": {"type": "array", "items": {"type": "object"}}, "coverage": {"type": "object", "required": ["status", "record_count", "error_count", "gaps"], "properties": {"status": {"enum": ["complete", "partial", "unavailable"]}, "record_count": {"type": "integer", "minimum": 0}, "error_count": {"type": "integer", "minimum": 0}, "gaps": {"type": "array", "items": {"type": "string"}}}, "additionalProperties": false}
-  }, "additionalProperties": false
+    "schema_version": {"type": "string", "const": "projection.v1"},
+    "observed_at": {"type": "string", "format": "date-time"},
+    "spaces": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["id"],
+        "properties": {
+          "id": {"type": "string", "minLength": 1},
+          "datum": {
+            "type": "object",
+            "properties": {
+              "geo": {
+                "type": "object",
+                "required": ["lat", "lon", "region", "provider", "jurisdiction"],
+                "properties": {
+                  "lat": {"type": ["number", "null"], "minimum": -90, "maximum": 90},
+                  "lon": {"type": ["number", "null"], "minimum": -180, "maximum": 180},
+                  "region": {"type": "string", "minLength": 1},
+                  "provider": {"type": "string", "minLength": 1},
+                  "jurisdiction": {"type": "string", "minLength": 1}
+                },
+                "additionalProperties": false
+              },
+              "chart": {
+                "type": "object",
+                "required": ["tier", "domain_shipyard", "stage", "containment_ring", "heading"],
+                "properties": {
+                  "tier": {"type": "string", "minLength": 1},
+                  "domain_shipyard": {"type": ["string", "null"]},
+                  "stage": {"type": "string", "minLength": 1},
+                  "containment_ring": {"enum": ["standard", "regulated", "airgapped"]},
+                  "heading": {"type": ["number", "null"], "minimum": 0, "maximum": 360}
+                },
+                "additionalProperties": false
+              }
+            },
+            "additionalProperties": false
+          }
+        },
+        "additionalProperties": true
+      }
+    },
+    "entities": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["id"],
+        "properties": {
+          "id": {"type": "string", "minLength": 1},
+          "datum": {
+            "type": "object",
+            "properties": {
+              "geo": {
+                "type": "object",
+                "required": ["lat", "lon", "region", "provider", "jurisdiction"],
+                "properties": {
+                  "lat": {"type": ["number", "null"], "minimum": -90, "maximum": 90},
+                  "lon": {"type": ["number", "null"], "minimum": -180, "maximum": 180},
+                  "region": {"type": "string", "minLength": 1},
+                  "provider": {"type": "string", "minLength": 1},
+                  "jurisdiction": {"type": "string", "minLength": 1}
+                },
+                "additionalProperties": false
+              },
+              "chart": {
+                "type": "object",
+                "required": ["tier", "domain_shipyard", "stage", "containment_ring", "heading"],
+                "properties": {
+                  "tier": {"type": "string", "minLength": 1},
+                  "domain_shipyard": {"type": ["string", "null"]},
+                  "stage": {"type": "string", "minLength": 1},
+                  "containment_ring": {"enum": ["standard", "regulated", "airgapped"]},
+                  "heading": {"type": ["number", "null"], "minimum": 0, "maximum": 360}
+                },
+                "additionalProperties": false
+              }
+            },
+            "additionalProperties": false
+          }
+        },
+        "additionalProperties": true
+      }
+    },
+    "conduits": {"type": "array", "items": {"type": "object"}},
+    "pulses": {"type": "array", "items": {"type": "object"}},
+    "coverage": {
+      "type": "object",
+      "required": ["status", "record_count", "error_count", "gaps"],
+      "properties": {
+        "status": {"enum": ["complete", "partial", "unavailable"]},
+        "record_count": {"type": "integer", "minimum": 0},
+        "error_count": {"type": "integer", "minimum": 0},
+        "gaps": {"type": "array", "items": {"type": "string"}}
+      },
+      "additionalProperties": false
+    }
+  },
+  "additionalProperties": false
 }

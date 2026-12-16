@@ -71,6 +71,23 @@ class BerthCredentials:
     harbor_url: str
     org_slug: str
     berth_name: str
+    geo: dict[str, Any] | None = None
+
+
+def build_geo_metadata(
+    *,
+    region: str | None = None,
+    provider: str | None = None,
+    jurisdiction: str | None = None,
+) -> dict[str, Any] | None:
+    geo: dict[str, Any] = {}
+    if isinstance(region, str) and region.strip():
+        geo["region"] = region.strip()
+    if isinstance(provider, str) and provider.strip():
+        geo["provider"] = provider.strip()
+    if isinstance(jurisdiction, str) and jurisdiction.strip():
+        geo["jurisdiction"] = jurisdiction.strip()
+    return geo or None
 
 
 def normalize_harbor_url(url: str) -> str:
@@ -296,16 +313,16 @@ def load_berth_state(state_dir: Path) -> dict[str, Any] | None:
 
 def save_berth_state(state_dir: Path, creds: BerthCredentials) -> Path:
     path = state_dir / "berth-state.json"
-    _write_private_json(
-        path,
-        {
-            "berth_id": creds.berth_id,
-            "berth_token": creds.berth_token,
-            "harbor_url": creds.harbor_url,
-            "org_slug": creds.org_slug,
-            "berth_name": creds.berth_name,
-        },
-    )
+    payload: dict[str, Any] = {
+        "berth_id": creds.berth_id,
+        "berth_token": creds.berth_token,
+        "harbor_url": creds.harbor_url,
+        "org_slug": creds.org_slug,
+        "berth_name": creds.berth_name,
+    }
+    if creds.geo:
+        payload["geo"] = creds.geo
+    _write_private_json(path, payload)
     return path
 
 
@@ -392,12 +409,17 @@ class HarborClient:
                 self.session_token = tok
         return data if isinstance(data, dict) else {}
 
-    def register_berth(self, name: str, capabilities: list[str]) -> dict[str, Any]:
-        data = self._request(
-            "POST",
-            "/api/berths/register",
-            {"name": name, "mode": "byob", "capabilities": capabilities},
-        )
+    def register_berth(
+        self,
+        name: str,
+        capabilities: list[str],
+        *,
+        geo: Mapping[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        payload: dict[str, Any] = {"name": name, "mode": "byob", "capabilities": capabilities}
+        if geo:
+            payload["geo"] = dict(geo)
+        data = self._request("POST", "/api/berths/register", payload)
         if not isinstance(data, dict):
             raise BerthJoinError("unexpected empty response from POST /api/berths/register")
         return data
@@ -410,11 +432,21 @@ class HarborClient:
             return [b for b in data if isinstance(b, dict)]
         return []
 
-    def heartbeat(self, berth_id: str, berth_token: str, status: str = "online") -> dict[str, Any]:
+    def heartbeat(
+        self,
+        berth_id: str,
+        berth_token: str,
+        status: str = "online",
+        *,
+        geo: Mapping[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        payload: dict[str, Any] = {"status": status}
+        if geo:
+            payload["geo"] = dict(geo)
         data = self._request(
             "POST",
             f"/api/berths/{urllib.parse.quote(berth_id, safe='')}/heartbeat",
-            {"status": status},
+            payload,
             bearer_token=berth_token,
         )
         return data if isinstance(data, dict) else {}
@@ -468,6 +500,7 @@ def ensure_berth_registered(
     login_email: str | None = None,
     login_password: str | None = None,
     org: str | None = None,
+    geo: Mapping[str, Any] | None = None,
 ) -> BerthCredentials:
     """Resolve persisted BYOB credentials or authenticate + register a new berth."""
     normalized_url = normalize_harbor_url(harbor_url)
@@ -479,6 +512,8 @@ def ensure_berth_registered(
         and bool(existing.get("berth_id"))
         and bool(existing.get("berth_token"))
     )
+    existing_geo = existing.get("geo") if matching_existing and existing and isinstance(existing.get("geo"), dict) else None
+    resolved_geo = dict(geo) if geo else (dict(existing_geo) if existing_geo else None)
 
     if token:
         resolved_id = berth_id or (str(existing["berth_id"]) if matching_existing and existing else "")
@@ -500,18 +535,23 @@ def ensure_berth_registered(
             harbor_url=normalized_url,
             org_slug=resolved_org,
             berth_name=berth_name,
+            geo=resolved_geo,
         )
         save_berth_state(state_dir, creds)
         return creds
 
     if matching_existing and existing is not None:
-        return BerthCredentials(
+        creds = BerthCredentials(
             berth_id=str(existing["berth_id"]),
             berth_token=str(existing["berth_token"]),
             harbor_url=normalized_url,
             org_slug=str(existing.get("org_slug", "")),
             berth_name=berth_name,
+            geo=resolved_geo,
         )
+        if geo and geo != existing_geo:
+            save_berth_state(state_dir, creds)
+        return creds
 
     if not login_email or not login_password:
         raise BerthJoinError(
@@ -523,7 +563,7 @@ def ensure_berth_registered(
     if isinstance(login_res.get("user"), dict):
         login_org = str(login_res["user"].get("org_slug", ""))
 
-    reg = client.register_berth(berth_name, [backend, "logbook-sync"])
+    reg = client.register_berth(berth_name, [backend, "logbook-sync"], geo=resolved_geo)
     berth_obj = reg.get("berth") if isinstance(reg.get("berth"), dict) else reg
     reg_id = str(berth_obj.get("id") or reg.get("berth_id") or "")
     reg_token = str(reg.get("berthToken") or reg.get("berth_token") or reg.get("token") or "")
@@ -537,6 +577,7 @@ def ensure_berth_registered(
         harbor_url=normalized_url,
         org_slug=reg_org,
         berth_name=berth_name,
+        geo=resolved_geo,
     )
     save_berth_state(state_dir, creds)
     return creds
@@ -1199,7 +1240,7 @@ def run_once(
     environ: Mapping[str, str] | None = None,
 ) -> dict[str, Any]:
     """Execute one heartbeat -> outbox replay -> pull -> local run -> logbook sync -> receipt cycle."""
-    client.heartbeat(creds.berth_id, creds.berth_token, status="online")
+    client.heartbeat(creds.berth_id, creds.berth_token, status="online", geo=creds.geo)
     pre_flush = flush_sync_outbox(client, creds, state_dir)
     job = client.pull(creds.berth_id, creds.berth_token)
     if job is None:
@@ -1261,6 +1302,9 @@ def join_berth(
     poll_interval: float = DEFAULT_POLL_INTERVAL,
     container_runtime: str = "docker",
     max_cycles: int | None = None,
+    region: str | None = None,
+    provider: str | None = None,
+    jurisdiction: str | None = None,
     environ: Mapping[str, str] | None = None,
 ) -> dict[str, Any]:
     """Connect this host as a BYOB berth and process queued runs locally."""
@@ -1279,6 +1323,7 @@ def join_berth(
     if resolved_secrets is not None and not resolved_secrets.is_file():
         raise BerthJoinError(f"secrets file not found: {resolved_secrets}")
 
+    geo = build_geo_metadata(region=region, provider=provider, jurisdiction=jurisdiction)
     client = HarborClient(harbor_url)
     creds = ensure_berth_registered(
         client,
@@ -1291,6 +1336,7 @@ def join_berth(
         login_email=login_email,
         login_password=login_password,
         org=org,
+        geo=geo,
     )
 
     cycles = 0

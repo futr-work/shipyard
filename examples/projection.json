@@ -1,1 +1,51 @@
-{"schema_version":"projection.v1","observed_at":"2026-01-02T03:04:05Z","spaces":[{"id":"space-a"}],"entities":[{"id":"node-root"}],"conduits":[],"pulses":[],"coverage":{"status":"complete","record_count":1,"error_count":0,"gaps":[]}}
+{
+  "schema_version": "projection.v1",
+  "observed_at": "2026-01-02T03:04:05Z",
+  "spaces": [
+    {
+      "id": "space-a",
+      "kind": "berth",
+      "datum": {
+        "geo": {
+          "lat": 50.4706,
+          "lon": 12.3712,
+          "region": "eu-central",
+          "provider": "hetzner",
+          "jurisdiction": "EU"
+        },
+        "chart": {
+          "tier": "berth",
+          "domain_shipyard": "root-harbor",
+          "stage": "docked",
+          "containment_ring": "regulated",
+          "heading": 90
+        }
+      }
+    }
+  ],
+  "entities": [
+    {
+      "id": "node-root",
+      "kind": "ship",
+      "datum": {
+        "geo": {
+          "lat": 37.7749,
+          "lon": -122.4194,
+          "region": "us-west",
+          "provider": "local",
+          "jurisdiction": "US"
+        },
+        "chart": {
+          "tier": "ship",
+          "domain_shipyard": "root-harbor",
+          "stage": "underway",
+          "containment_ring": "airgapped",
+          "heading": 285
+        }
+      }
+    }
+  ],
+  "conduits": [],
+  "pulses": [],
+  "coverage": {"status": "complete", "record_count": 1, "error_count": 0, "gaps": []}
+}

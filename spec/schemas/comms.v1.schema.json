@@ -1,0 +1,56 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://futr.work/shipyard/spec/schemas/comms.v1.schema.json",
+  "title": "Shipyard Comms v1",
+  "description": "Bridge radio channels, orders, hails, captain gate decisions, and emergency all-stop events.",
+  "type": "object",
+  "required": ["schema_version", "observed_at", "channels", "events"],
+  "properties": {
+    "schema_version": {"type": "string", "const": "comms.v1"},
+    "observed_at": {"type": "string", "format": "date-time"},
+    "channels": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "string",
+        "pattern": "^(all-hands|needs-captain|ship:[a-zA-Z0-9._-]+|berth:[a-zA-Z0-9._-]+)$"
+      }
+    },
+    "events": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["id", "channel", "event_type", "direction", "sender", "body", "created_at"],
+        "properties": {
+          "id": {"type": "string", "minLength": 1},
+          "channel": {
+            "type": "string",
+            "pattern": "^(all-hands|needs-captain|ship:[a-zA-Z0-9._-]+|berth:[a-zA-Z0-9._-]+)$"
+          },
+          "event_type": {
+            "enum": ["order", "hail", "gate_request", "gate_decision", "all_stop"]
+          },
+          "direction": {
+            "enum": ["tx", "rx", "system"]
+          },
+          "sender": {"type": "string", "minLength": 1},
+          "target_id": {"type": ["string", "null"]},
+          "ship_id": {"type": ["string", "null"]},
+          "berth_id": {"type": ["string", "null"]},
+          "gate_id": {"type": ["string", "null"]},
+          "decision": {
+            "type": ["string", "null"],
+            "enum": ["approve", "hold", "abort", null]
+          },
+          "status": {"type": "string", "minLength": 1},
+          "body": {"type": "string", "minLength": 1},
+          "source": {"enum": ["voice", "text", "system"]},
+          "created_at": {"type": "string", "format": "date-time"},
+          "metadata": {"type": "object", "additionalProperties": true}
+        },
+        "additionalProperties": false
+      }
+    }
+  },
+  "additionalProperties": false
+}

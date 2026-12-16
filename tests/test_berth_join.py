@@ -698,6 +698,32 @@ class BerthJoinTests(unittest.TestCase):
         self.assertNotIn(multiline_dq, serialized_reqs)
         self.assertNotIn(json.dumps(multiline_dq)[1:-1], serialized_reqs)
 
+    def test_geo_metadata_flags_sent_on_register_and_heartbeat(self) -> None:
+        state_dir = self.root / "berth-state-geo"
+        pw = "pass" + "-fixture-08"
+        res = self._run_cli(
+            "berth", "join",
+            "--harbor-url", self.harbor_url,
+            "--berth-name", "eu-hetzner-01",
+            "--login-email", "ops@acme.invalid",
+            "--login-password", pw,
+            "--region", "eu-central",
+            "--provider", "hetzner",
+            "--jurisdiction", "EU",
+            "--state-dir", str(state_dir),
+            "--once",
+            "--json",
+        )
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        reg_reqs = [r for r in self.state.requests if r["path"] == "/api/berths/register"]
+        hb_reqs = [r for r in self.state.requests if r["path"].endswith("/heartbeat")]
+        self.assertEqual(len(reg_reqs), 1)
+        self.assertEqual(reg_reqs[0]["body"]["geo"], {"region": "eu-central", "provider": "hetzner", "jurisdiction": "EU"})
+        self.assertEqual(len(hb_reqs), 1)
+        self.assertEqual(hb_reqs[0]["body"]["geo"], {"region": "eu-central", "provider": "hetzner", "jurisdiction": "EU"})
+        persisted = json.loads((state_dir / "berth-state.json").read_text(encoding="utf-8"))
+        self.assertEqual(persisted["geo"], {"region": "eu-central", "provider": "hetzner", "jurisdiction": "EU"})
+
 
 if __name__ == "__main__":
     unittest.main()

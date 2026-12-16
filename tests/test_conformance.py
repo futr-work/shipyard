@@ -142,4 +142,42 @@ class ConformanceTests(unittest.TestCase):
                 hygiene.ROOT = original_root
             self.assertEqual(files, [])
 
+    def test_dual_coordinate_datum_validation(self) -> None:
+        node = self.example("node")
+        self.assertEqual(rc.validate_document("node", node), [])
+        bad_lat = self.example("node")
+        bad_lat["datum"]["geo"]["lat"] = 91.0
+        self.assertTrue(rc.validate_document("node", bad_lat))
+        bad_lon = self.example("node")
+        bad_lon["datum"]["geo"]["lon"] = -181.0
+        self.assertTrue(rc.validate_document("node", bad_lon))
+        bad_heading = self.example("node")
+        bad_heading["datum"]["chart"]["heading"] = 361.0
+        self.assertTrue(rc.validate_document("node", bad_heading))
+        bad_ring = self.example("node")
+        bad_ring["datum"]["chart"]["containment_ring"] = "open"
+        self.assertTrue(rc.validate_document("node", bad_ring))
+
+        proj = self.example("projection")
+        self.assertEqual(rc.validate_document("projection", proj), [])
+        bad_proj = self.example("projection")
+        bad_proj["entities"][0]["datum"]["geo"]["region"] = ""
+        self.assertTrue(rc.validate_document("projection", bad_proj))
+
+    def test_comms_v1_validation_fail_closed(self) -> None:
+        comms = self.example("comms")
+        self.assertEqual(rc.validate_document("comms", comms), [])
+        bad_channel = self.example("comms")
+        bad_channel["channels"] = ["private-room"]
+        self.assertTrue(rc.validate_document("comms", bad_channel))
+        bad_event = self.example("comms")
+        bad_event["events"][0]["event_type"] = "deploy_now"
+        self.assertTrue(rc.validate_document("comms", bad_event))
+        bad_gate = self.example("comms")
+        bad_gate["events"][3]["decision"] = "maybe"
+        self.assertTrue(rc.validate_document("comms", bad_gate))
+        missing_gate_id = self.example("comms")
+        missing_gate_id["events"][3]["gate_id"] = ""
+        self.assertTrue(rc.validate_document("comms", missing_gate_id))
+
 if __name__ == "__main__": unittest.main()

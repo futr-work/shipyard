@@ -4,7 +4,8 @@ import argparse, json, math, os, re, stat, sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-KINDS = ("node", "pack", "radar", "task-packet", "formula", "memory", "gates", "projection", "wake", "course")
+KINDS = ("node", "pack", "radar", "task-packet", "formula", "memory", "gates", "projection", "wake", "course", "comms")
+COMMS_CHANNEL_RE = re.compile(r"^(all-hands|needs-captain|ship:[a-zA-Z0-9._-]+|berth:[a-zA-Z0-9._-]+)$")
 MAX_BYTES = 2 * 1024 * 1024
 SCHEMA_URI = "https://json-schema.org/draft/2020-12/schema"
 
@@ -189,6 +190,33 @@ def validate_document(kind, data, spec=None):
         if not isinstance(data.get("schema_version"), str) or data.get("schema_version") != "projection.v1": errors.append("projection: invalid schema_version")
     elif kind in ("wake", "course"):
         if data.get("schema_version") != kind + ".v1": errors.append(f"{kind}: invalid schema_version")
+    elif kind == "comms":
+        if data.get("schema_version") != "comms.v1":
+            errors.append("comms: invalid schema_version")
+        channels = data.get("channels")
+        if not isinstance(channels, list) or not channels or any(not isinstance(c, str) or not COMMS_CHANNEL_RE.fullmatch(c) for c in channels):
+            errors.append("comms: invalid channels")
+        events = data.get("events")
+        if not isinstance(events, list):
+            errors.append("comms: events must be a list")
+        else:
+            for idx, ev in enumerate(events):
+                if not isinstance(ev, dict):
+                    errors.append(f"comms: events[{idx}] must be an object")
+                    continue
+                ch = ev.get("channel")
+                if not isinstance(ch, str) or not COMMS_CHANNEL_RE.fullmatch(ch):
+                    errors.append(f"comms: events[{idx}] invalid channel")
+                ev_type = ev.get("event_type")
+                if ev_type not in ("order", "hail", "gate_request", "gate_decision", "all_stop"):
+                    errors.append(f"comms: events[{idx}] invalid event_type")
+                if ev_type == "gate_decision":
+                    gate_id = ev.get("gate_id")
+                    decision = ev.get("decision")
+                    if not isinstance(gate_id, str) or not gate_id.strip():
+                        errors.append(f"comms: events[{idx}] gate_decision requires gate_id")
+                    if decision not in ("approve", "hold", "abort"):
+                        errors.append(f"comms: events[{idx}] gate_decision requires approve|hold|abort")
     return errors
 
 def _validate_formula_toml(path):

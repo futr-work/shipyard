@@ -1,1 +1,25 @@
-{"id":"node-root","kind":"meta_shipyard","parent_id":null,"pack_ref":"pack-root","capabilities":["compose","verify"],"status":"active","metadata":{"purpose":"reference"}}
+{
+  "id": "node-root",
+  "kind": "meta_shipyard",
+  "parent_id": null,
+  "pack_ref": "pack-root",
+  "capabilities": ["compose", "verify"],
+  "status": "active",
+  "datum": {
+    "geo": {
+      "lat": 50.4706,
+      "lon": 12.3712,
+      "region": "eu-central",
+      "provider": "hetzner",
+      "jurisdiction": "EU"
+    },
+    "chart": {
+      "tier": "meta_shipyard",
+      "domain_shipyard": "root-harbor",
+      "stage": "station_keeping",
+      "containment_ring": "regulated",
+      "heading": 0
+    }
+  },
+  "metadata": {"purpose": "reference"}
+}

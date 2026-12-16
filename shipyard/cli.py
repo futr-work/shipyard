@@ -105,6 +105,9 @@ def parser() -> argparse.ArgumentParser:
     berth_join.add_argument("--once", action="store_true")
     berth_join.add_argument("--poll-interval", type=float, default=5.0)
     berth_join.add_argument("--container-runtime", default="docker")
+    berth_join.add_argument("--region", default=None)
+    berth_join.add_argument("--provider", default=None)
+    berth_join.add_argument("--jurisdiction", default=None)
     berth_join.add_argument("--json", action="store_true")
     return root
 
@@ -184,6 +187,9 @@ def main(argv: list[str] | None = None) -> int:
                     once=args.once,
                     poll_interval=args.poll_interval,
                     container_runtime=args.container_runtime,
+                    region=args.region,
+                    provider=args.provider,
+                    jurisdiction=args.jurisdiction,
                 )
                 output(result, args.json)
                 return 0
