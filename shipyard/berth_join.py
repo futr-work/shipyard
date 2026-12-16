@@ -651,7 +651,13 @@ def _offline_spec(
     validate_offline_workload(local)
     if backend != "container" or profile.get("offline_workload") != local:
         raise ValueError("offline workload requires a matching commissioned container package")
-    listing = json.loads((workspace / "listing.json").read_text(encoding="utf-8"))
+    rigging = manifest.get("rigging")
+    if not isinstance(rigging, dict) or rigging.get("secret_slots") != []:
+        raise ValueError("offline workload requires empty local secret slots")
+    try:
+        listing = json.loads((workspace / "listing.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        raise ValueError("offline workload requires readable, valid listing.json") from exc
     package = listing.get("package_id") if isinstance(listing, dict) else None
     hull = manifest.get("hull")
     slug = hull.get("id") if isinstance(hull, dict) else None
