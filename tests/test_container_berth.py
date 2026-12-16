@@ -42,6 +42,18 @@ class ContainerBerthE2E(base.SyCliTests):
             p.unlink(missing_ok=True)
         super().tearDown()
 
+    def test_local_image_does_not_pull_in_either_lane(self):
+        from shipyard.berth_join import _build_container_command
+
+        image = "sha256:" + "a" * 64
+        options = {"runtime": str(self.fake), "image": image}
+        lane = LaneHandle("sample", self.root, "main", "a" * 40)
+        wrap = ContainerBerth(self.root, options).wrapper(lane, self.root)
+        argv = ["run", "two words"]
+        for cmd in (wrap(argv, {}), _build_container_command(options, self.root, argv, {})):
+            self.assertEqual(cmd[-4:], ["--pull=never", image, *argv])
+            self.assertEqual(cmd[cmd.index("--network") + 1], "none")
+
     def test_sling_in_container_lane(self):
         builder, verifier = self.adapters(verdict_mode="accept")
         self.write_config(builder, verifier)

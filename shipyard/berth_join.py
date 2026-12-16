@@ -23,7 +23,7 @@ from pathlib import Path
 from typing import Any, Iterable, Mapping
 
 from .adapters import RUNTIME_ENV_ALLOW, scrubbed_env
-from .berth import BerthError, ContainerBerth, HOST_ONLY_ENV, WorktreeBerth
+from .berth import BerthError, ContainerBerth, HOST_ONLY_ENV, WorktreeBerth, image_pull_flags
 from .broker import load_ship_manifest
 from .logbook import Logbook
 
@@ -769,7 +769,8 @@ def _build_container_command(
         if name in RUNTIME_ENV_ALLOW or name in HOST_ONLY_ENV:
             continue
         cmd += ["-e", name]
-    return cmd + [str(options["image"]), *argv]
+    image = str(options["image"])
+    return cmd + image_pull_flags(image) + [image, *argv]
 
 
 def _execute_in_lane(

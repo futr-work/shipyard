@@ -20,6 +20,11 @@ from .adapters import RUNTIME_ENV_ALLOW
 BACKENDS = ("worktree", "container")
 
 
+def image_pull_flags(image: str) -> list[str]:
+    """A local image ID must never trigger a host-side registry lookup."""
+    return ["--pull=never"] if image.startswith("sha256:") else []
+
+
 class BerthError(RuntimeError):
     """Raised for Berth provisioning or teardown failures."""
 
@@ -133,7 +138,7 @@ class ContainerBerth(WorktreeBerth):
                 if name in HOST_ONLY_ENV and name not in explicit:
                     continue
                 cmd += ["-e", name]
-            return cmd + [o["image"], *argv]
+            return cmd + image_pull_flags(o["image"]) + [o["image"], *argv]
         return wrap
 
     def teardown(self, handle: LaneHandle, *, keep: bool = False, failed: bool = False) -> None:
