@@ -175,6 +175,21 @@ def load_ship_manifest(pkg_dir: Path) -> tuple[dict[str, Any], Path]:
     raise FileNotFoundError(f"no ship.yaml or ship.json found in {pkg_dir}")
 
 
+def validate_offline_workload(value: Any) -> None:
+    """Validate a local image ID and an offline argv, never a shell string."""
+    if not isinstance(value, dict) or set(value) != {"image", "command", "network"}:
+        raise ValueError("offline_workload requires only image, command and network")
+    image, command = value["image"], value["command"]
+    if not isinstance(image, str) or not re.fullmatch(r"sha256:[a-f0-9]{64}", image):
+        raise ValueError("offline_workload requires a full local image digest")
+    if value["network"] != "none":
+        raise ValueError("offline_workload requires network none")
+    if not isinstance(command, list) or not 1 <= len(command) <= 32 or any(
+        not isinstance(arg, str) or not re.fullmatch(r"[ -~]{1,256}", arg) for arg in command
+    ):
+        raise ValueError("offline_workload requires a bounded printable argv")
+
+
 def compile_ship_to_pack(ship: dict[str, Any]) -> dict[str, Any]:
     if ship.get("schema") != SHIP_SCHEMA_ID:
         raise ValueError(f"unsupported ship schema: {ship.get('schema')}")
@@ -183,6 +198,8 @@ def compile_ship_to_pack(ship: dict[str, Any]) -> dict[str, Any]:
         raise ValueError(f"ship manifest missing sections: {', '.join(missing)}")
     hull = ship["hull"]
     rigging = ship["rigging"]
+    if "offline_workload" in ship:
+        validate_offline_workload(ship["offline_workload"])
     return {
         "id": hull["id"],
         "version": hull["version"],
@@ -196,6 +213,7 @@ def compile_ship_to_pack(ship: dict[str, Any]) -> dict[str, Any]:
         },
         "formulas": [f"{hull['id']}.sea-trial"],
         "runtime_profile": {
+            **({"offline_workload": ship["offline_workload"]} if "offline_workload" in ship else {}),
             "vessel_class": hull["vessel_class"],
             "containment": hull["containment"],
             "limits": hull["limits"],

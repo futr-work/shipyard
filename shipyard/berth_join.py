@@ -628,6 +628,42 @@ def _resolve_workspace(
     return ephemeral, True
 
 
+def _offline_spec(
+    workspace: Path, ship: Mapping[str, Any], spec: Mapping[str, Any], backend: str,
+) -> dict[str, Any] | None:
+    """The commissioned local manifest owns executable content, never the queue."""
+    from .broker import validate_offline_workload
+
+    pack_path = workspace / "pack.v1.json"
+    pack = json.loads(pack_path.read_text(encoding="utf-8")) if pack_path.is_file() else {}
+    if not isinstance(pack, dict) or not isinstance(pack.get("runtime_profile", {}), dict):
+        raise ValueError("invalid local pack")
+    profile = pack.get("runtime_profile", {})
+    try:
+        manifest, _ = load_ship_manifest(workspace)
+    except FileNotFoundError:
+        manifest = {}
+    if "offline_workload" not in profile and "offline_workload" not in manifest:
+        if spec.get("requires_local_package"):
+            raise ValueError("missing commissioned offline workload")
+        return None
+    local = manifest.get("offline_workload")
+    validate_offline_workload(local)
+    if backend != "container" or profile.get("offline_workload") != local:
+        raise ValueError("offline workload requires a matching commissioned container package")
+    listing = json.loads((workspace / "listing.json").read_text(encoding="utf-8"))
+    package = listing.get("package_id") if isinstance(listing, dict) else None
+    hull = manifest.get("hull")
+    slug = hull.get("id") if isinstance(hull, dict) else None
+    if not isinstance(package, str) or package != ship.get("package_id") or not package.endswith(f"/{slug}"):
+        raise ValueError("offline workload listing mismatch")
+    if not slug or pack.get("id") != slug:
+        raise ValueError("offline workload package mismatch")
+    if not isinstance(spec, dict) or spec.get("sea_trials") or any(spec.get(k) != v for k, v in local.items()):
+        raise ValueError("offline workload differs from the commissioned image, network or command")
+    return local
+
+
 def _resolve_commands(
     ship: Mapping[str, Any],
     execution_spec: Mapping[str, Any],
@@ -912,7 +948,16 @@ def execute_job_locally(
     workspace, ephemeral = _resolve_workspace(ship, ship_dir=ship_dir, state_dir=state_dir, run_id=run_id)
     start = time.monotonic()
     try:
-        commands = _resolve_commands(ship, execution_spec, workspace)
+        if not ship_dir and execution_spec.get("requires_local_package"):
+            raise ValueError("offline workload requires --ship-dir")
+        pinned = _offline_spec(workspace, ship, execution_spec, backend) if ship_dir else None
+        if pinned is not None:
+            if slots:
+                raise ValueError("offline workloads cannot request secrets")
+            execution_spec = pinned
+            commands = [pinned["command"]]
+        else:
+            commands = _resolve_commands(ship, execution_spec, workspace)
         # Keep host environment scrubbed; forward only safe base env + local resolved secret slots.
         sub_env = scrubbed_env(environ=dict(environ) if environ is not None else None)
         sub_env.update(
