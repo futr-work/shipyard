@@ -344,7 +344,10 @@ class HarborClient:
         bearer_token: str | None = None,
     ) -> Any:
         url = f"{self.harbor_url}{path}"
-        headers = {"Accept": "application/json"}
+        headers = {
+            "Accept": "application/json",
+            "User-Agent": "Shipyard-Berth/0.5 (+https://futr.work)",
+        }
         data_bytes: bytes | None = None
         if body is not None:
             headers["Content-Type"] = "application/json"
