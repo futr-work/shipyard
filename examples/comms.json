@@ -1,0 +1,93 @@
+{
+  "schema_version": "comms.v1",
+  "observed_at": "2026-01-02T03:04:05Z",
+  "channels": [
+    "all-hands",
+    "ship:shp_tugboat01",
+    "berth:brt_eu1",
+    "needs-captain"
+  ],
+  "events": [
+    {
+      "id": "com_01",
+      "channel": "all-hands",
+      "event_type": "hail",
+      "direction": "tx",
+      "sender": "captain@futr.work",
+      "target_id": null,
+      "ship_id": null,
+      "berth_id": null,
+      "gate_id": null,
+      "decision": null,
+      "status": "delivered",
+      "body": "All hands report station-keeping status and current heading.",
+      "source": "voice",
+      "created_at": "2026-01-02T03:01:00Z",
+      "metadata": {"frequency": "VHF-16"}
+    },
+    {
+      "id": "com_02",
+      "channel": "ship:shp_tugboat01",
+      "event_type": "order",
+      "direction": "tx",
+      "sender": "captain@futr.work",
+      "target_id": "ship:shp_tugboat01",
+      "ship_id": "shp_tugboat01",
+      "berth_id": "brt_eu1",
+      "gate_id": null,
+      "decision": null,
+      "status": "queued",
+      "body": "Run sea trials on PR #42 and hold before merge.",
+      "source": "text",
+      "created_at": "2026-01-02T03:02:00Z"
+    },
+    {
+      "id": "com_03",
+      "channel": "needs-captain",
+      "event_type": "gate_request",
+      "direction": "rx",
+      "sender": "ship:shp_tugboat01",
+      "target_id": "ship:shp_tugboat01",
+      "ship_id": "shp_tugboat01",
+      "berth_id": "brt_eu1",
+      "gate_id": "gate_deploy_01",
+      "decision": null,
+      "status": "pending",
+      "body": "Requesting captain clearance for production deploy gate.",
+      "source": "system",
+      "created_at": "2026-01-02T03:03:00Z"
+    },
+    {
+      "id": "com_04",
+      "channel": "needs-captain",
+      "event_type": "gate_decision",
+      "direction": "tx",
+      "sender": "captain@futr.work",
+      "target_id": "ship:shp_tugboat01",
+      "ship_id": "shp_tugboat01",
+      "berth_id": "brt_eu1",
+      "gate_id": "gate_deploy_01",
+      "decision": "approve",
+      "status": "resolved",
+      "body": "Cleared to proceed with atomic cutover.",
+      "source": "text",
+      "created_at": "2026-01-02T03:03:30Z"
+    },
+    {
+      "id": "com_05",
+      "channel": "berth:brt_eu1",
+      "event_type": "all_stop",
+      "direction": "system",
+      "sender": "captain@futr.work",
+      "target_id": "berth:brt_eu1",
+      "ship_id": null,
+      "berth_id": "brt_eu1",
+      "gate_id": null,
+      "decision": null,
+      "status": "executed",
+      "body": "Emergency all-stop issued for fleet maintenance.",
+      "source": "text",
+      "created_at": "2026-01-02T03:04:05Z"
+    }
+  ]
+}
