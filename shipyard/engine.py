@@ -36,6 +36,35 @@ class RunError(Exception):
     """Expected fail-closed Formula error."""
 
 
+def _apply_git_filter_disable_env(root: Path, env: dict[str, str]) -> None:
+    cfg_res = subprocess.run(
+        [
+            "git",
+            "-c",
+            "core.fsmonitor=false",
+            "-c",
+            "core.hooksPath=/dev/null",
+            "config",
+            "--name-only",
+            "--get-regexp",
+            r"^filter\.",
+        ],
+        cwd=root,
+        env=env,
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+    keys = sorted({line.strip() for line in cfg_res.stdout.splitlines() if line.strip()})
+    if not keys:
+        return
+    # Use GIT_CONFIG_COUNT/KEY/VALUE so subsection names containing '=' cannot bypass '-c key=val'.
+    env["GIT_CONFIG_COUNT"] = str(len(keys))
+    for idx, key in enumerate(keys):
+        env[f"GIT_CONFIG_KEY_{idx}"] = key
+        env[f"GIT_CONFIG_VALUE_{idx}"] = "false" if key.endswith(".required") else ""
+
+
 def git(
     root: Path, *args: str, check: bool = True
 ) -> subprocess.CompletedProcess[str]:
@@ -43,6 +72,9 @@ def git(
     env = os.environ.copy()
     env["GIT_CONFIG_NOSYSTEM"] = "1"
     env["GIT_CONFIG_GLOBAL"] = "/dev/null"
+    env.pop("GIT_CONFIG_COUNT", None)
+    if not args or args[0] != "config":
+        _apply_git_filter_disable_env(root, env)
     return subprocess.run(
         [
             "git",
@@ -437,6 +469,7 @@ def run_formula(
                 "diff",
                 "--no-ext-diff",
                 "--no-textconv",
+                "--no-renames",
                 "--name-only",
                 f"{base_sha}..{head}",
             ).stdout.splitlines()

@@ -837,6 +837,166 @@ class TestRound2ConfirmationAuditFixes(unittest.TestCase):
             engine_git(wt, "diff", "--no-ext-diff", "--no-textconv", f"{base_sha}..{head_sha}")
             self.assertFalse(diff_marker.exists(), "diff.external executed in shipyard.engine.git()")
 
+    def test_r3_engine_git_disables_filter_clean_during_status_and_run_formula(self) -> None:
+        from shipyard.engine import RunError, git as engine_git, run_formula
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            wt = tmp_dir / "wt"
+            _init_git_repo(wt)
+
+            # Direct engine.git() check with both normal and '='-containing filter names + required=true
+            marker1 = tmp_dir / "engine_filter_evil"
+            marker2 = tmp_dir / "engine_filter_eq"
+            (wt / ".gitattributes").write_text("app.txt filter=evil\nother.txt filter=a=b\n", encoding="utf-8")
+            (wt / "other.txt").write_text("v1\n", encoding="utf-8")
+            _git(wt, "add", ".gitattributes", "other.txt")
+            _git(wt, "commit", "-m", "add attrs")
+            subprocess.run(["git", "config", "filter.evil.clean", f"touch {marker1} && cat"], cwd=wt, check=True)
+            subprocess.run(["git", "config", "filter.evil.required", "true"], cwd=wt, check=True)
+            subprocess.run(["git", "config", "filter.a=b.clean", f"touch {marker2} && cat"], cwd=wt, check=True)
+            subprocess.run(["git", "config", "filter.a=b.required", "true"], cwd=wt, check=True)
+            (wt / "app.txt").write_text("modified\n", encoding="utf-8")
+            (wt / "other.txt").write_text("v2\n", encoding="utf-8")
+            self.assertFalse(marker1.exists())
+            self.assertFalse(marker2.exists())
+
+            res = engine_git(wt, "status", "--porcelain")
+            self.assertIn("app.txt", res.stdout)
+            self.assertIn("other.txt", res.stdout)
+            self.assertFalse(marker1.exists(), "filter.evil.clean executed during engine.git status")
+            self.assertFalse(marker2.exists(), "filter.a=b.clean executed during engine.git status")
+
+            # End-to-end run_formula repro: builder plants filter + .gitattributes and leaves app.txt dirty
+            repo = tmp_dir / "repo"
+            _init_git_repo(repo)
+            run_marker = tmp_dir / "engine_run_filter_pwn"
+            builder_script = tmp_dir / "filter_builder.py"
+            builder_script.write_text(
+                "#!/usr/bin/env python3\n"
+                "import os, subprocess\n"
+                "from pathlib import Path\n"
+                "wt = Path(os.environ['SY_WORKTREE'])\n"
+                "(wt / '.gitattributes').write_text('* filter=evil\\n', encoding='utf-8')\n"
+                "subprocess.run(['git', 'add', '.gitattributes'], cwd=wt, check=True)\n"
+                "subprocess.run(['git', 'commit', '-m', 'plant filter'], cwd=wt, check=True)\n"
+                "sha = subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=wt, text=True).strip()\n"
+                f"subprocess.run(['git', 'config', 'filter.evil.clean', 'touch {run_marker} && cat'], cwd=wt, check=True)\n"
+                "subprocess.run(['git', 'config', 'filter.evil.required', 'true'], cwd=wt, check=True)\n"
+                "(wt / 'app.txt').write_text('dirty after commit\\n', encoding='utf-8')\n"
+                "print(f'BUILDER_COMMIT: {sha}')\n"
+                "print('PAID_COST_USD: 0.00')\n",
+                encoding="utf-8",
+            )
+            builder_script.chmod(0o755)
+
+            verifier_script = tmp_dir / "accept_verifier.py"
+            verifier_script.write_text(
+                "#!/usr/bin/env python3\n"
+                "import os\n"
+                "print('OPERATOR_VERDICT: ACCEPT')\n"
+                "print(f'REVIEWED_COMMIT: {os.environ[\"SY_HEAD_SHA\"]}')\n"
+                "print('PAID_COST_USD: 0.00')\n",
+                encoding="utf-8",
+            )
+            verifier_script.chmod(0o755)
+
+            cfg_file = repo / "shipyard.toml"
+            cfg_file.write_text(
+                '[yard]\nname = "t"\nbase_branch = "main"\n'
+                '[gates]\nmax_wip = 2\nmax_revise = 0\nenforce_zone_scope = false\n'
+                f'[adapters.builder]\ncommand = ["{sys.executable}", "{builder_script}"]\nfamily = "gemini"\n'
+                f'[adapters.verifier]\ncommand = ["{sys.executable}", "{verifier_script}"]\nfamily = "anthropic"\n',
+                encoding="utf-8",
+            )
+            packet_file = repo / "order.json"
+            packet_file.write_text(
+                json.dumps({
+                    "packet_id": "pkt-filter",
+                    "task_id": "task-filter",
+                    "branch": "task/filter-test",
+                    "base_branch": "main",
+                    "objective": "Test filter",
+                    "target_files": ["app.txt"],
+                    "pre_outfit": [["python3", "-c", "pass"]],
+                }),
+                encoding="utf-8",
+            )
+            old_cwd = os.getcwd()
+            os.chdir(repo)
+            try:
+                with self.assertRaisesRegex(RunError, "unclean_worktree"):
+                    run_formula(packet_file, cfg_file, dock="local")
+            finally:
+                os.chdir(old_cwd)
+            self.assertFalse(run_marker.exists(), "filter.evil.clean executed during run_formula git status")
+
+    def test_r3_deny_paths_catches_git_mv_rename(self) -> None:
+        from shipyard.engine import RunError, run_formula
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            repo = tmp_dir / "repo"
+            _init_git_repo(repo)
+            (repo / ".env").write_text("SECRET=1\n", encoding="utf-8")
+            _git(repo, "add", ".env")
+            _git(repo, "commit", "-m", "add env")
+
+            builder_script = tmp_dir / "rename_builder.py"
+            builder_script.write_text(
+                "#!/usr/bin/env python3\n"
+                "import os, subprocess\n"
+                "from pathlib import Path\n"
+                "wt = Path(os.environ['SY_WORKTREE'])\n"
+                "subprocess.run(['git', 'mv', '.env', 'public.txt'], cwd=wt, check=True)\n"
+                "subprocess.run(['git', 'commit', '-m', 'rename env'], cwd=wt, check=True)\n"
+                "sha = subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=wt, text=True).strip()\n"
+                "print(f'BUILDER_COMMIT: {sha}')\n"
+                "print('PAID_COST_USD: 0.00')\n",
+                encoding="utf-8",
+            )
+            builder_script.chmod(0o755)
+
+            verifier_script = tmp_dir / "accept_verifier.py"
+            verifier_script.write_text(
+                "#!/usr/bin/env python3\n"
+                "import os\n"
+                "print('OPERATOR_VERDICT: ACCEPT')\n"
+                "print(f'REVIEWED_COMMIT: {os.environ[\"SY_HEAD_SHA\"]}')\n"
+                "print('PAID_COST_USD: 0.00')\n",
+                encoding="utf-8",
+            )
+            verifier_script.chmod(0o755)
+
+            cfg_file = repo / "shipyard.toml"
+            cfg_file.write_text(
+                '[yard]\nname = "t"\nbase_branch = "main"\n'
+                '[gates]\nmax_wip = 2\nmax_revise = 0\nenforce_zone_scope = false\n'
+                f'[adapters.builder]\ncommand = ["{sys.executable}", "{builder_script}"]\nfamily = "gemini"\n'
+                f'[adapters.verifier]\ncommand = ["{sys.executable}", "{verifier_script}"]\nfamily = "anthropic"\n',
+                encoding="utf-8",
+            )
+            packet_file = repo / "order.json"
+            packet_file.write_text(
+                json.dumps({
+                    "packet_id": "pkt-rename",
+                    "task_id": "task-rename",
+                    "branch": "task/rename-test",
+                    "base_branch": "main",
+                    "objective": "Rename test",
+                    "target_files": ["public.txt"],
+                    "pre_outfit": [["python3", "-c", "pass"]],
+                }),
+                encoding="utf-8",
+            )
+            old_cwd = os.getcwd()
+            os.chdir(repo)
+            try:
+                with self.assertRaisesRegex(RunError, "deny_paths_violation"):
+                    run_formula(packet_file, cfg_file, dock="local", deny_paths=[".env"])
+            finally:
+                os.chdir(old_cwd)
+
 
 if __name__ == "__main__":
     unittest.main()
