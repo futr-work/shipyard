@@ -12,10 +12,12 @@ Standalone: Python 3.12+ standard library only.
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import math
 import os
 import re
+import signal
 import stat
 import subprocess
 import sys
@@ -41,7 +43,7 @@ def _reject_json_constant(value: str) -> Any:
 
 
 def _read_regular_text(path: Path, limit: int = MAX_FILE_BYTES) -> str:
-    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
     fd = -1
     try:
         fd = os.open(path, flags)
@@ -70,7 +72,7 @@ def _read_regular_text(path: Path, limit: int = MAX_FILE_BYTES) -> str:
 
 
 def _read_regular_prefix(path: Path, max_bytes: int) -> tuple[str, bool]:
-    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
     fd = -1
     try:
         fd = os.open(path, flags)
@@ -115,7 +117,7 @@ def _load_prompt_payload(prompt_file: str) -> tuple[dict[str, Any], str]:
 def _git(worktree: Path, *args: str, check: bool = True) -> subprocess.CompletedProcess[str]:
     try:
         return subprocess.run(
-            ["git", *args],
+            ["git", "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null", *args],
             cwd=worktree,
             shell=False,
             check=check,
@@ -125,6 +127,56 @@ def _git(worktree: Path, *args: str, check: bool = True) -> subprocess.Completed
     except (OSError, subprocess.CalledProcessError) as exc:
         detail = getattr(exc, "stderr", "") or str(exc)
         raise AdapterError(f"git command failed: {detail.strip()}") from exc
+
+
+def _snapshot_verifier_state(worktree: Path) -> dict[str, Any]:
+    """Capture worktree files (including ignored) and shared .git state to detect any mutation."""
+    status = _git(worktree, "status", "--porcelain=v1", "--untracked-files=all", "--ignored").stdout
+    head = _git(worktree, "rev-parse", "HEAD", check=False).stdout.strip()
+    ref = _git(worktree, "symbolic-ref", "-q", "HEAD", check=False).stdout.strip()
+    refs = _git(worktree, "for-each-ref", "--format=%(refname) %(objectname)", check=False).stdout
+    stash = _git(worktree, "stash", "list", check=False).stdout
+
+    gitdir_files: dict[str, str] = {}
+    gd_res = _git(worktree, "rev-parse", "--git-common-dir", check=False)
+    if gd_res.returncode == 0 and gd_res.stdout.strip():
+        gd = Path(gd_res.stdout.strip())
+        gd = gd.resolve() if gd.is_absolute() else (worktree / gd).resolve()
+        if gd.is_dir():
+            for rel in ("config", "packed-refs", "HEAD"):
+                fp = gd / rel
+                if fp.is_file():
+                    try:
+                        gitdir_files[rel] = hashlib.sha256(fp.read_bytes()).hexdigest()
+                    except OSError:
+                        gitdir_files[rel] = "<unreadable>"
+            for subdir in ("hooks", "info", "refs"):
+                sd = gd / subdir
+                if sd.is_dir():
+                    for dp_s, _, files in os.walk(sd, followlinks=False):
+                        dp = Path(dp_s)
+                        for fn in sorted(files):
+                            fp = dp / fn
+                            rel = str(fp.relative_to(gd))
+                            if fp.is_symlink():
+                                try:
+                                    gitdir_files[rel] = f"symlink:{os.readlink(fp)}"
+                                except OSError:
+                                    gitdir_files[rel] = "symlink:<unreadable>"
+                            elif fp.is_file():
+                                try:
+                                    gitdir_files[rel] = hashlib.sha256(fp.read_bytes()).hexdigest()
+                                except OSError:
+                                    gitdir_files[rel] = "<unreadable>"
+
+    return {
+        "status": status,
+        "head": head,
+        "ref": ref,
+        "refs": refs,
+        "stash": stash,
+        "gitdir_files": gitdir_files,
+    }
 
 
 def _exact_commit(value: str | None) -> bool:
@@ -275,11 +327,10 @@ def _parse_verifier_output(
                     raise AdapterError("conflicting cost fields in CLI JSON output")
                 json_cost = cost_candidates[0]
 
-    combined_text = marker_source + "\n" + stderr
-
+    # L4: Parse markers strictly from stdout/structured output, never from stderr.
     marker_verdict: str | None = None
-    if _has_marker(combined_text, "OPERATOR_VERDICT"):
-        marker_verdict = _parse_marker(combined_text, "OPERATOR_VERDICT")
+    if _has_marker(marker_source, "OPERATOR_VERDICT"):
+        marker_verdict = _parse_marker(marker_source, "OPERATOR_VERDICT")
         if marker_verdict not in VALID_VERDICTS:
             raise AdapterError("OPERATOR_VERDICT marker is invalid or conflicting")
 
@@ -290,8 +341,8 @@ def _parse_verifier_output(
         raise AdapterError("OPERATOR_VERDICT missing or invalid (must be ACCEPT or REVISE)")
 
     marker_reviewed: str | None = None
-    if _has_marker(combined_text, "REVIEWED_COMMIT"):
-        marker_reviewed = _parse_marker(combined_text, "REVIEWED_COMMIT")
+    if _has_marker(marker_source, "REVIEWED_COMMIT"):
+        marker_reviewed = _parse_marker(marker_source, "REVIEWED_COMMIT")
         if not _exact_commit(marker_reviewed):
             raise AdapterError("REVIEWED_COMMIT marker is malformed or conflicting")
 
@@ -308,8 +359,8 @@ def _parse_verifier_output(
         )
 
     marker_cost: float | None = None
-    if _has_marker(combined_text, "PAID_COST_USD"):
-        raw_marker_cost = _parse_marker(combined_text, "PAID_COST_USD")
+    if _has_marker(marker_source, "PAID_COST_USD"):
+        raw_marker_cost = _parse_marker(marker_source, "PAID_COST_USD")
         if raw_marker_cost is None:
             raise AdapterError("PAID_COST_USD marker is malformed or conflicting")
         marker_cost = _parse_cost_number(raw_marker_cost, "PAID_COST_USD")
@@ -506,12 +557,10 @@ def run_verifier(argv: list[str] | None = None) -> int:
     if base_sha and not _exact_commit(base_sha):
         raise AdapterError("SY_BASE_SHA must be a 40-character lowercase hex commit SHA")
 
-    before_status = _git(worktree, "status", "--porcelain").stdout
-    before_head_proc = _git(worktree, "rev-parse", "HEAD", check=False)
-    before_head = before_head_proc.stdout.strip()
-    if before_head_proc.returncode != 0 or not _exact_commit(before_head):
+    before_state = _snapshot_verifier_state(worktree)
+    before_head = before_state["head"]
+    if not _exact_commit(before_head):
         raise AdapterError("worktree HEAD is not a valid git commit")
-    before_ref = _git(worktree, "symbolic-ref", "-q", "HEAD", check=False).stdout.strip()
 
     if expected_head_env:
         if not _exact_commit(expected_head_env) or expected_head_env != before_head:
@@ -534,37 +583,55 @@ def run_verifier(argv: list[str] | None = None) -> int:
     cli_argv, stdin_text = _build_cli_argv(args, prompt_text)
 
     try:
-        proc = subprocess.run(
+        proc = subprocess.Popen(
             cli_argv,
             cwd=worktree,
             shell=False,
-            input=stdin_text,
-            capture_output=True,
+            stdin=subprocess.PIPE if stdin_text is not None else subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
             text=True,
-            timeout=args.timeout,
+            start_new_session=True,
         )
     except FileNotFoundError as exc:
         raise AdapterError(f"agent CLI not found: {args.cli}") from exc
-    except subprocess.TimeoutExpired as exc:
-        raise AdapterError(f"agent CLI timed out after {args.timeout}s") from exc
     except OSError as exc:
         raise AdapterError(f"failed to execute agent CLI {args.cli}: {exc}") from exc
 
-    after_status = _git(worktree, "status", "--porcelain").stdout
-    after_head = _git(worktree, "rev-parse", "HEAD", check=False).stdout.strip()
-    after_ref = _git(worktree, "symbolic-ref", "-q", "HEAD", check=False).stdout.strip()
-    if after_status != before_status or after_head != before_head or after_ref != before_ref:
-        raise AdapterError("verifier mutated worktree")
+    try:
+        stdout_text, stderr_text = proc.communicate(input=stdin_text, timeout=args.timeout)
+    except subprocess.TimeoutExpired as exc:
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)
+        except OSError:
+            proc.kill()
+        try:
+            proc.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            pass
+        raise AdapterError(f"agent CLI timed out after {args.timeout}s") from exc
+    except BaseException:
+        if proc.poll() is None:
+            try:
+                os.killpg(proc.pid, signal.SIGKILL)
+            except OSError:
+                proc.kill()
+            proc.wait()
+        raise
+
+    after_state = _snapshot_verifier_state(worktree)
+    if after_state != before_state:
+        raise AdapterError("verifier mutated worktree or git state")
 
     if proc.returncode != 0:
-        detail = (proc.stderr or proc.stdout).strip()
+        detail = _sanitize_summary((stderr_text or stdout_text).strip(), max_lines=10)
         raise AdapterError(
             f"agent CLI exited with status {proc.returncode}"
             + (f": {detail[:400]}" if detail else "")
         )
 
     verdict, reviewed_commit, cost, summary_text = _parse_verifier_output(
-        proc.stdout, proc.stderr, before_head, strict_json=(args.output_format == "json")
+        stdout_text, stderr_text, before_head, strict_json=(args.output_format == "json")
     )
 
     safe_summary = _sanitize_summary(summary_text)

@@ -16,6 +16,7 @@ import json
 import math
 import os
 import re
+import signal
 import stat
 import subprocess
 import sys
@@ -39,7 +40,7 @@ def _reject_json_constant(value: str) -> Any:
 
 
 def _read_regular_text(path: Path, limit: int = MAX_FILE_BYTES) -> str:
-    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
     fd = -1
     try:
         fd = os.open(path, flags)
@@ -86,7 +87,7 @@ def _load_prompt_payload(prompt_file: str) -> tuple[dict[str, Any], str]:
 def _git(worktree: Path, *args: str, check: bool = True) -> subprocess.CompletedProcess[str]:
     try:
         return subprocess.run(
-            ["git", *args],
+            ["git", "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null", *args],
             cwd=worktree,
             shell=False,
             check=check,
@@ -207,11 +208,10 @@ def _parse_cli_output(
                     raise AdapterError("conflicting cost fields in CLI JSON output")
                 json_cost = cost_candidates[0]
 
-    combined_text = marker_source + "\n" + stderr
-
+    # L4: Parse markers strictly from stdout/structured output, never from stderr.
     marker_commit: str | None = None
-    if _has_marker(combined_text, "BUILDER_COMMIT"):
-        marker_commit = _parse_marker(combined_text, "BUILDER_COMMIT")
+    if _has_marker(marker_source, "BUILDER_COMMIT"):
+        marker_commit = _parse_marker(marker_source, "BUILDER_COMMIT")
         if not _exact_commit(marker_commit):
             raise AdapterError("CLI emitted malformed or conflicting BUILDER_COMMIT")
 
@@ -220,8 +220,8 @@ def _parse_cli_output(
     reported_commit = json_commit or marker_commit
 
     marker_cost: float | None = None
-    if _has_marker(combined_text, "PAID_COST_USD"):
-        raw_marker_cost = _parse_marker(combined_text, "PAID_COST_USD")
+    if _has_marker(marker_source, "PAID_COST_USD"):
+        raw_marker_cost = _parse_marker(marker_source, "PAID_COST_USD")
         if raw_marker_cost is None:
             raise AdapterError("CLI emitted malformed or conflicting PAID_COST_USD")
         marker_cost = _parse_cost_number(raw_marker_cost, "PAID_COST_USD")
@@ -349,7 +349,7 @@ def _auto_commit_if_dirty(
         commit_args.extend(["-c", f"user.name={git_name}"])
     if not _git(worktree, "config", "user.email", check=False).stdout.strip():
         commit_args.extend(["-c", f"user.email={git_email}"])
-    commit_args.extend(["commit", "-m", message])
+    commit_args.extend(["commit", "--no-verify", "-m", message])
     commit_proc = _git(worktree, *commit_args, check=False)
     if commit_proc.returncode != 0:
         raise AdapterError(f"auto-commit failed: {commit_proc.stderr.strip()}")
@@ -483,31 +483,51 @@ def run_builder(argv: list[str] | None = None) -> int:
     cli_argv, stdin_text = _build_cli_argv(args, prompt_text)
 
     try:
-        proc = subprocess.run(
+        proc = subprocess.Popen(
             cli_argv,
             cwd=worktree,
             shell=False,
-            input=stdin_text,
-            capture_output=True,
+            stdin=subprocess.PIPE if stdin_text is not None else subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
             text=True,
-            timeout=args.timeout,
+            start_new_session=True,
         )
     except FileNotFoundError as exc:
         raise AdapterError(f"agent CLI not found: {args.cli}") from exc
-    except subprocess.TimeoutExpired as exc:
-        raise AdapterError(f"agent CLI timed out after {args.timeout}s") from exc
     except OSError as exc:
         raise AdapterError(f"failed to execute agent CLI {args.cli}: {exc}") from exc
 
+    try:
+        stdout_text, stderr_text = proc.communicate(input=stdin_text, timeout=args.timeout)
+    except subprocess.TimeoutExpired as exc:
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)
+        except OSError:
+            proc.kill()
+        try:
+            proc.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            pass
+        raise AdapterError(f"agent CLI timed out after {args.timeout}s") from exc
+    except BaseException:
+        if proc.poll() is None:
+            try:
+                os.killpg(proc.pid, signal.SIGKILL)
+            except OSError:
+                proc.kill()
+            proc.wait()
+        raise
+
     if proc.returncode != 0:
-        detail = (proc.stderr or proc.stdout).strip()
+        detail = _sanitize_summary((stderr_text or stdout_text).strip(), max_lines=10)
         raise AdapterError(
             f"agent CLI exited with status {proc.returncode}"
             + (f": {detail[:400]}" if detail else "")
         )
 
     summary_text, reported_commit, cost = _parse_cli_output(
-        proc.stdout, proc.stderr, strict_json=(args.output_format == "json")
+        stdout_text, stderr_text, strict_json=(args.output_format == "json")
     )
 
     if args.auto_commit:

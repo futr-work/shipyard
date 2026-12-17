@@ -102,7 +102,7 @@ bin/sy launch .harbor/tugboat --dry-run --json
 bin/sy launch .harbor/tugboat --execute --packet examples/packets/sample-order.toml --json
 ```
 
-`sy commission` parses `ship.yaml` / `ship.yml` with Shipyard's zero-dependency PyYAML-compatible parser (supporting wrapped multi-line scalars, block scalars, flow collections, and zero-indented block sequences while failing closed on malformed or non-finite input), compiles it into `pack.v1.json`, initializes `.shipyard/logbook.db` with a commissioning receipt, and runs offline Sea Trials. By default `sy launch` verifies bindings and Sea Trials (`mode: "ready"`, or `"dry_run"` with `--dry-run`); pass `--execute --packet <ORDER>` to execute through `sy sling` (with `--dock local` by default, or `--dock pr` / `--dock merge` when your `[dock]` commands are configured).
+`sy commission` parses `ship.yaml` / `ship.yml` with Shipyard's strict zero-dependency YAML subset parser (supporting wrapped multi-line scalars, block scalars, flow collections, and zero-indented block sequences while failing closed on duplicate keys, anchors/aliases/tags, merge keys, control characters, ambiguous leading-zero ints, and malformed or non-finite input), compiles it into `pack.v1.json`, initializes `.shipyard/logbook.db` with a commissioning receipt, and runs scrubbed offline Sea Trials. By default `sy launch` verifies bindings and Sea Trials (`mode: "ready"`, or `"dry_run"` with `--dry-run`); pass `--execute --packet <ORDER>` to execute through `sy sling` (with `--dock local` by default, or `--dock pr` / `--dock merge` when allowed by `bridge.approval_gates` and configured in `[dock]`).
 
 **Attach your own VPS or Mac as a BYOB Berth to `app.futr.work` (secrets never leave your machine):**
 

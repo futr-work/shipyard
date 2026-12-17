@@ -696,11 +696,27 @@ merge_command = []
         self.assertEqual(ok_proc.returncode, 0, ok_proc.stdout + ok_proc.stderr)
         self.assertTrue(sentinel.is_file())
 
+    def write_valid_binding(self, harbor: Path) -> Path:
+        binding_path = harbor / "harbor-binding.json"
+        binding_path.write_text(
+            json.dumps({
+                "engine_bindings": {"builder": {"provider": "local"}},
+                "secret_bindings": {"REPO_TOKEN": {"source": "env"}},
+            }),
+            encoding="utf-8",
+        )
+        return binding_path
+
     def test_execute_binding_and_config_fail_closed(self) -> None:
         harbor = self.commission_sample_ship()
         order = self.write_packet()
         builder, verifier = self.write_adapters()
 
+        missing_binding = self.run_sy("launch", str(harbor), "--execute", "--packet", str(order), "--json")
+        self.assertEqual(missing_binding.returncode, 1)
+        self.assertIn("harbor-binding.json is required", json.loads(missing_binding.stdout)["error"])
+
+        self.write_valid_binding(harbor)
         empty_cfg = self.run_sy("launch", str(harbor), "--execute", "--packet", str(order), "--json")
         self.assertEqual(empty_cfg.returncode, 1)
         self.assertIn("adapters.builder.command is empty", json.loads(empty_cfg.stdout)["error"])
@@ -715,7 +731,7 @@ merge_command = []
         self.assertEqual(unbound.returncode, 1)
         self.assertIn("unbound engine_room roles", json.loads(unbound.stdout)["error"])
         self.assertFalse((self.root / ".shipyard" / "logbook.db").exists())
-        binding_path.unlink()
+        self.write_valid_binding(harbor)
 
         self.write_config(
             harbor / "shipyard.toml",
@@ -763,6 +779,7 @@ merge_command = []
 
     def test_execute_end_to_end_through_sling(self) -> None:
         harbor = self.commission_sample_ship()
+        self.write_valid_binding(harbor)
         order = self.write_packet()
         builder, verifier = self.write_adapters()
         self.write_config(harbor / "shipyard.toml", builder, verifier)
@@ -805,7 +822,8 @@ merge_command = []
         self.assertEqual(projection["entities"][0]["status"], "accepted")
 
     def test_execute_config_dock_pr_force_and_keep_worktree_passthrough(self) -> None:
-        self.commission_sample_ship()
+        harbor = self.commission_sample_ship()
+        self.write_valid_binding(harbor)
         order = self.write_packet(branch="task/launch-pr")
         builder, verifier = self.write_adapters()
 
@@ -916,7 +934,7 @@ merge_command = []
         self.assertEqual(unbound.returncode, 1)
         self.assertIn("unbound engine_room roles", json.loads(unbound.stdout)["error"])
         self.assertFalse(sentinel.exists())
-        binding_path.unlink()
+        self.write_valid_binding(harbor)
 
         missing_pkt = self.run_sy(
             "launch", str(harbor), "--execute", "--packet", str(self.root / "missing.toml"), "--json"

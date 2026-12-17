@@ -13,12 +13,20 @@ import subprocess
 from pathlib import Path
 from typing import Any
 
+from .adapters import scrubbed_env
 from .config import render_default_config
 from .logbook import Logbook
 
 SHIP_SCHEMA_ID = "https://futr.work/shipbroker/spec/schemas/ship.v1.schema.json"
 REQUIRED_SECTIONS = ("hull", "bridge", "engine_room", "rudder", "rigging", "cargo", "logbook", "sea_trials")
 _MAX_MANIFEST_BYTES = 2 * 1024 * 1024
+_MAX_YAML_DEPTH = 64
+_VALID_SHIP_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
+_SECRET_OUTPUT_RE = re.compile(
+    r"(?:ghp_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|AKIA[0-9A-Z]{16}|sk-[A-Za-z0-9_-]{16,}|-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----)"
+)
+_CTRL_CHAR_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
+_NON_ASCII_WS_RE = re.compile(r"[\u0085\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]")
 
 _NON_FINITE_RE = re.compile(r"^[+-]?(?:\.inf|\.nan)$", re.IGNORECASE)
 _BLOCK_SCALAR_HEADER_RE = re.compile(r"^([|>])(?:([+-])([1-9])?|([1-9])([+-])?)?$")
@@ -52,6 +60,43 @@ def _parse_finite_float(token: str) -> float:
     if not math.isfinite(num):
         raise ValueError(f"non-finite numeric literal is not allowed: {token}")
     return num
+
+
+def _strict_json_object_pairs(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    out: dict[str, Any] = {}
+    for key, val in pairs:
+        if key in out:
+            raise ValueError(f"duplicate JSON/YAML mapping key: {key!r}")
+        out[key] = val
+    return out
+
+
+def _reject_surrogates(value: Any) -> Any:
+    if isinstance(value, str):
+        for ch in value:
+            if 0xD800 <= ord(ch) <= 0xDFFF:
+                raise ValueError("unpaired unicode surrogate is not allowed")
+        return value
+    if isinstance(value, list):
+        for item in value:
+            _reject_surrogates(item)
+        return value
+    if isinstance(value, dict):
+        for k, v in value.items():
+            _reject_surrogates(k)
+            _reject_surrogates(v)
+        return value
+    return value
+
+
+def _strict_json_loads(raw: str) -> Any:
+    data = json.loads(
+        raw,
+        parse_constant=_reject_non_finite,
+        parse_float=_parse_finite_float,
+        object_pairs_hook=_strict_json_object_pairs,
+    )
+    return _reject_surrogates(data)
 
 
 def _check_trailing_comment(trailing: str, context: str) -> None:
@@ -119,7 +164,7 @@ def _decode_double_quoted(inner: str) -> str:
 
 
 def _read_regular_text(path: Path, limit: int = _MAX_MANIFEST_BYTES) -> str:
-    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
     fd = -1
     try:
         fd = os.open(path, flags)
@@ -249,6 +294,8 @@ def _parse_scalar(raw: str) -> Any:
         return None
     if _NON_FINITE_RE.fullmatch(val):
         raise ValueError(f"non-finite YAML scalar is not allowed: {val}")
+    if val[0] in ("&", "*", "!"):
+        raise ValueError(f"unsupported YAML feature (anchor/alias/tag): {val}")
     if val.startswith("["):
         if len(val) < 2 or not val.endswith("]"):
             raise ValueError(f"invalid flow sequence: {val}")
@@ -256,7 +303,7 @@ def _parse_scalar(raw: str) -> Any:
         if flow_stack or end_pos != len(val):
             raise ValueError(f"invalid flow sequence: {val}")
         try:
-            return json.loads(val, parse_constant=_reject_non_finite, parse_float=_parse_finite_float)
+            return _strict_json_loads(val)
         except json.JSONDecodeError:
             inner = val[1:-1].strip()
             return [_parse_scalar(x) for x in _split_flow(inner)] if inner else []
@@ -267,7 +314,7 @@ def _parse_scalar(raw: str) -> Any:
         if flow_stack or end_pos != len(val):
             raise ValueError(f"invalid flow mapping: {val}")
         try:
-            return json.loads(val, parse_constant=_reject_non_finite, parse_float=_parse_finite_float)
+            return _strict_json_loads(val)
         except json.JSONDecodeError:
             inner = val[1:-1].strip()
             out: dict[str, Any] = {}
@@ -277,11 +324,15 @@ def _parse_scalar(raw: str) -> Any:
                     if split is None:
                         raise ValueError(f"invalid flow mapping entry: {pair}")
                     k, v = split
+                    if k in out:
+                        raise ValueError(f"duplicate YAML mapping key: {k!r}")
                     out[k] = _parse_scalar(v) if v != "" else None
             return out
+    if re.fullmatch(r"[+-]?0[0-9]+", val):
+        raise ValueError(f"ambiguous leading-zero integer literal is not allowed: {val}")
     if re.fullmatch(r"[+-]?[0-9]+", val):
         return int(val)
-    if re.fullmatch(r"[+-]?(?:[0-9]+\.[0-9]+(?:[eE][+-]?[0-9]+)?|[0-9]+[eE][+-]?[0-9]+)", val):
+    if re.fullmatch(r"[+-]?(?:(?:[0-9]+\.[0-9]*|\.[0-9]+)(?:[eE][+-]?[0-9]+)?|[0-9]+[eE][+-]?[0-9]+)", val):
         num = float(val)
         if not math.isfinite(num):
             raise ValueError(f"non-finite YAML float: {val}")
@@ -395,10 +446,16 @@ def _split_mapping_key(text: str) -> tuple[str, str] | None:
     for idx, ch in enumerate(text):
         if ch == "#" and (idx == 0 or text[idx - 1].isspace()):
             return None
-        if ch == ":" and (idx + 1 == len(text) or text[idx + 1].isspace()):
-            key = text[:idx].strip()
+        if ch == ":" and (idx + 1 == len(text) or text[idx + 1] in (" ", "\t")):
+            key = text[:idx].strip(" \t")
             if not key:
                 return None
+            if _NON_ASCII_WS_RE.search(key):
+                raise ValueError(f"non-ASCII whitespace is not allowed in plain YAML key: {key!r}")
+            if key == "<<":
+                raise ValueError("YAML merge keys ('<<') are not supported")
+            if key[0] in ("&", "*", "!"):
+                raise ValueError(f"unsupported YAML feature in mapping key: {key!r}")
             return key, text[idx + 1 :].lstrip(" \t")
     return None
 
@@ -721,7 +778,11 @@ def _parse_value(lines: list[tuple[int, str]], idx: int, parent_indent: int, raw
     return _parse_plain_scalar(lines, idx, parent_indent, raw_rest)
 
 
-def _parse_mapping_value(lines: list[tuple[int, str]], idx: int, key_col: int, raw_rest: str) -> tuple[Any, int]:
+def _parse_mapping_value(
+    lines: list[tuple[int, str]], idx: int, key_col: int, raw_rest: str, depth: int = 0
+) -> tuple[Any, int]:
+    if depth > _MAX_YAML_DEPTH:
+        raise ValueError("YAML nesting depth exceeds limit")
     if raw_rest and not raw_rest.startswith("#"):
         return _parse_value(lines, idx, key_col, raw_rest)
     next_idx = _skip_trivia(lines, idx)
@@ -731,9 +792,9 @@ def _parse_mapping_value(lines: list[tuple[int, str]], idx: int, key_col: int, r
     if _is_doc_marker(next_indent, next_text):
         return None, next_idx
     if next_indent >= key_col and _is_seq_line(next_text):
-        return _parse_sequence(lines, next_idx, next_indent)
+        return _parse_sequence(lines, next_idx, next_indent, depth=depth + 1)
     if next_indent > key_col:
-        return _parse_yaml(lines, next_idx, next_indent, parent_indent=key_col)
+        return _parse_yaml(lines, next_idx, next_indent, parent_indent=key_col, depth=depth + 1)
     return None, next_idx
 
 
@@ -742,7 +803,10 @@ def _parse_mapping(
     start: int,
     base: int,
     target: dict[str, Any] | None = None,
+    depth: int = 0,
 ) -> tuple[dict[str, Any], int]:
+    if depth > _MAX_YAML_DEPTH:
+        raise ValueError("YAML nesting depth exceeds limit")
     mapping: dict[str, Any] = target if target is not None else {}
     idx = _skip_trivia(lines, start)
     while idx < len(lines):
@@ -759,14 +823,20 @@ def _parse_mapping(
         if split is None:
             raise ValueError(f"expected key: value at {text}")
         key, raw_rest = split
+        if key in mapping:
+            raise ValueError(f"duplicate YAML mapping key: {key!r}")
         idx += 1
-        val, idx = _parse_mapping_value(lines, idx, base, raw_rest)
+        val, idx = _parse_mapping_value(lines, idx, base, raw_rest, depth=depth + 1)
         mapping[key] = val
         idx = _skip_trivia(lines, idx)
     return mapping, idx
 
 
-def _parse_seq_item(lines: list[tuple[int, str]], idx: int, item_indent: int, item_text: str) -> tuple[Any, int]:
+def _parse_seq_item(
+    lines: list[tuple[int, str]], idx: int, item_indent: int, item_text: str, depth: int = 0
+) -> tuple[Any, int]:
+    if depth > _MAX_YAML_DEPTH:
+        raise ValueError("YAML nesting depth exceeds limit")
     after_dash = item_text[1:]
     stripped = after_dash.lstrip(" \t")
     content_col = item_indent + 1 + (len(after_dash) - len(stripped))
@@ -777,9 +847,9 @@ def _parse_seq_item(lines: list[tuple[int, str]], idx: int, item_indent: int, it
         next_indent, next_text = lines[next_idx]
         if _is_doc_marker(next_indent, next_text) or next_indent <= item_indent:
             return None, next_idx
-        return _parse_yaml(lines, next_idx, next_indent, parent_indent=item_indent)
+        return _parse_yaml(lines, next_idx, next_indent, parent_indent=item_indent, depth=depth + 1)
     if _is_seq_line(stripped):
-        first_inner, idx = _parse_seq_item(lines, idx, content_col, stripped)
+        first_inner, idx = _parse_seq_item(lines, idx, content_col, stripped, depth=depth + 1)
         inner_items: list[Any] = [first_inner]
         idx = _skip_trivia(lines, idx)
         while idx < len(lines):
@@ -791,7 +861,7 @@ def _parse_seq_item(lines: list[tuple[int, str]], idx: int, item_indent: int, it
             if not _is_seq_line(nt):
                 break
             idx += 1
-            sub_item, idx = _parse_seq_item(lines, idx, ni, nt)
+            sub_item, idx = _parse_seq_item(lines, idx, ni, nt, depth=depth + 1)
             inner_items.append(sub_item)
             idx = _skip_trivia(lines, idx)
         return inner_items, idx
@@ -799,21 +869,25 @@ def _parse_seq_item(lines: list[tuple[int, str]], idx: int, item_indent: int, it
     if split is not None:
         k, raw_rest = split
         item: dict[str, Any] = {}
-        val, idx = _parse_mapping_value(lines, idx, content_col, raw_rest)
+        val, idx = _parse_mapping_value(lines, idx, content_col, raw_rest, depth=depth + 1)
         item[k] = val
         idx = _skip_trivia(lines, idx)
         if idx < len(lines):
             ni, nt = lines[idx]
             if not _is_doc_marker(ni, nt):
                 if ni == content_col and not _is_seq_line(nt):
-                    item, idx = _parse_mapping(lines, idx, content_col, target=item)
+                    item, idx = _parse_mapping(lines, idx, content_col, target=item, depth=depth + 1)
                 elif ni > item_indent:
                     raise ValueError(f"unexpected indentation ({ni}) in sequence mapping at: {nt}")
         return item, idx
     return _parse_value(lines, idx, item_indent, stripped)
 
 
-def _parse_sequence(lines: list[tuple[int, str]], start: int, base: int) -> tuple[list[Any], int]:
+def _parse_sequence(
+    lines: list[tuple[int, str]], start: int, base: int, depth: int = 0
+) -> tuple[list[Any], int]:
+    if depth > _MAX_YAML_DEPTH:
+        raise ValueError("YAML nesting depth exceeds limit")
     items: list[Any] = []
     idx = _skip_trivia(lines, start)
     while idx < len(lines):
@@ -827,7 +901,7 @@ def _parse_sequence(lines: list[tuple[int, str]], start: int, base: int) -> tupl
         if not _is_seq_line(text):
             break
         idx += 1
-        item, idx = _parse_seq_item(lines, idx, indent, text)
+        item, idx = _parse_seq_item(lines, idx, indent, text, depth=depth + 1)
         items.append(item)
         idx = _skip_trivia(lines, idx)
     return items, idx
@@ -838,7 +912,10 @@ def _parse_yaml(
     start: int,
     base: int,
     parent_indent: int | None = None,
+    depth: int = 0,
 ) -> tuple[Any, int]:
+    if depth > _MAX_YAML_DEPTH:
+        raise ValueError("YAML nesting depth exceeds limit")
     idx = _skip_trivia(lines, start)
     if idx >= len(lines):
         return {}, idx
@@ -846,14 +923,18 @@ def _parse_yaml(
     if _is_doc_marker(indent, text):
         return {}, idx
     if _is_seq_line(text):
-        return _parse_sequence(lines, idx, indent)
+        return _parse_sequence(lines, idx, indent, depth=depth + 1)
     if _split_mapping_key(text) is not None:
-        return _parse_mapping(lines, idx, indent)
+        return _parse_mapping(lines, idx, indent, depth=depth + 1)
     eff_parent = parent_indent if parent_indent is not None else (base - 1)
     return _parse_value(lines, idx + 1, eff_parent, text)
 
 
 def _parse_yaml_document(raw: str) -> Any:
+    if raw.startswith("\ufeff"):
+        raw = raw[1:]
+    if _CTRL_CHAR_RE.search(raw):
+        raise ValueError("control characters (including NUL) are not allowed in YAML")
     parsed: list[tuple[int, str]] = []
     normalized = raw.replace("\r\n", "\n").replace("\r", "\n")
     if normalized.endswith("\n"):
@@ -873,7 +954,7 @@ def _parse_yaml_document(raw: str) -> Any:
         idx = _skip_trivia(parsed, idx + 1)
     if idx >= len(parsed):
         return {}
-    data, idx = _parse_yaml(parsed, idx, parsed[idx][0], parent_indent=-1)
+    data, idx = _parse_yaml(parsed, idx, parsed[idx][0], parent_indent=-1, depth=0)
     idx = _skip_trivia(parsed, idx)
     if idx < len(parsed) and _is_doc_end(*parsed[idx]):
         idx = _skip_trivia(parsed, idx + 1)
@@ -890,7 +971,7 @@ def load_ship_manifest(pkg_dir: Path) -> tuple[dict[str, Any], Path]:
         if candidate.exists():
             raw = _read_regular_text(candidate)
             if candidate.suffix == ".json":
-                data = json.loads(raw, parse_constant=_reject_non_finite, parse_float=_parse_finite_float)
+                data = _strict_json_loads(raw)
             else:
                 data = _parse_yaml_document(raw)
             if not isinstance(data, dict):
@@ -914,6 +995,12 @@ def validate_offline_workload(value: Any) -> None:
         raise ValueError("offline_workload requires a bounded printable argv")
 
 
+def _validate_ship_id(raw_id: Any) -> str:
+    if not isinstance(raw_id, str) or not _VALID_SHIP_ID_RE.fullmatch(raw_id) or ".." in raw_id:
+        raise ValueError(f"invalid hull.id (must be a safe single slug): {raw_id!r}")
+    return raw_id
+
+
 def compile_ship_to_pack(ship: dict[str, Any]) -> dict[str, Any]:
     if ship.get("schema") != SHIP_SCHEMA_ID:
         raise ValueError(f"unsupported ship schema: {ship.get('schema')}")
@@ -922,10 +1009,30 @@ def compile_ship_to_pack(ship: dict[str, Any]) -> dict[str, Any]:
         raise ValueError(f"ship manifest missing sections: {', '.join(missing)}")
     hull = ship["hull"]
     rigging = ship["rigging"]
+    ship_id = _validate_ship_id(hull.get("id"))
+    limits = hull.get("limits")
+    if not isinstance(limits, dict):
+        raise ValueError("hull.limits must be an object")
+    for lim_key in ("max_run_seconds", "max_tokens_per_run"):
+        if lim_key in limits:
+            v = limits[lim_key]
+            if isinstance(v, bool) or not isinstance(v, int) or v <= 0:
+                raise ValueError(f"hull.limits.{lim_key} must be a positive integer")
+    raw_slots = rigging.get("secret_slots", [])
+    if not isinstance(raw_slots, list):
+        raise ValueError("rigging.secret_slots must be a list")
+    accounts: list[dict[str, str]] = []
+    for slot in raw_slots:
+        if not isinstance(slot, dict) or not isinstance(slot.get("name"), str) or not slot["name"].strip():
+            raise ValueError("each rigging.secret_slots entry must be an object with a non-empty string 'name'")
+        scope = slot.get("scope", "")
+        if not isinstance(scope, str):
+            raise ValueError("rigging.secret_slots.scope must be a string")
+        accounts.append({"slot": slot["name"], "scope": scope})
     if "offline_workload" in ship:
         validate_offline_workload(ship["offline_workload"])
     return {
-        "id": hull["id"],
+        "id": ship_id,
         "version": hull["version"],
         "node_kind": hull["node_kind"],
         "required_capabilities": list(rigging.get("mcp_servers", [])) + list(rigging.get("skills", [])),
@@ -933,14 +1040,14 @@ def compile_ship_to_pack(ship: dict[str, Any]) -> dict[str, Any]:
             "brand_kits": [],
             "styles": [],
             "templates": [{"chart": c} for c in ship["logbook"].get("seed_charts", [])],
-            "accounts": [{"slot": s["name"], "scope": s["scope"]} for s in rigging.get("secret_slots", [])],
+            "accounts": accounts,
         },
-        "formulas": [f"{hull['id']}.sea-trial"],
+        "formulas": [f"{ship_id}.sea-trial"],
         "runtime_profile": {
             **({"offline_workload": ship["offline_workload"]} if "offline_workload" in ship else {}),
             "vessel_class": hull["vessel_class"],
             "containment": hull["containment"],
-            "limits": hull["limits"],
+            "limits": limits,
             "engine_room": ship["engine_room"],
             "rudder": ship["rudder"],
             "logbook": ship["logbook"],
@@ -953,16 +1060,20 @@ def run_sea_trials(ship: dict[str, Any], work_dir: Path) -> list[dict[str, Any]]
     if not isinstance(sea_trials, dict):
         raise ValueError("sea_trials must be an object")
     commands = sea_trials.get("commands")
-    if not isinstance(commands, list):
-        raise ValueError("sea_trials.commands must be a list")
+    if not isinstance(commands, list) or not commands:
+        raise ValueError("sea_trials.commands must be a non-empty list")
+    require_zero_secrets = bool(sea_trials.get("require_zero_secrets_in_output", False))
+    trial_env = scrubbed_env()
     results: list[dict[str, Any]] = []
     for argv in commands:
         if not isinstance(argv, list) or not argv or any(not isinstance(arg, str) or not arg for arg in argv):
             raise ValueError("each sea_trials command must be a non-empty list of non-empty strings")
-        proc = subprocess.run(argv, cwd=work_dir, capture_output=True, text=True, timeout=60)
+        proc = subprocess.run(argv, cwd=work_dir, env=trial_env, capture_output=True, text=True, timeout=60)
         results.append({"command": argv, "exit_code": proc.returncode})
         if proc.returncode != 0:
             raise ValueError(f"sea trial failed ({proc.returncode}): {' '.join(argv)}: {proc.stderr.strip()}")
+        if require_zero_secrets and _SECRET_OUTPUT_RE.search((proc.stdout or "") + "\n" + (proc.stderr or "")):
+            raise ValueError(f"sea trial output violated require_zero_secrets_in_output: {' '.join(argv)}")
     return results
 
 
@@ -970,10 +1081,18 @@ def commission_ship(package_dir: str | Path, dest: str | Path | None = None, for
     src = Path(package_dir).resolve()
     ship, manifest_path = load_ship_manifest(src)
     pack = compile_ship_to_pack(ship)
+    if (src / "shipyard.toml").exists() or (src / "shipyard.toml").is_symlink():
+        raise ValueError("ship package must not bundle shipyard.toml (operator owns runtime configuration)")
     trials = run_sea_trials(ship, src)
 
-    ship_id = pack["id"]
-    target = Path(dest).resolve() if dest else (Path.cwd() / ".harbor" / ship_id)
+    ship_id = _validate_ship_id(pack["id"])
+    if dest is not None:
+        target = Path(dest).resolve()
+    else:
+        harbor_root = (Path.cwd() / ".harbor").resolve()
+        target = (harbor_root / ship_id).resolve()
+        if harbor_root not in target.parents:
+            raise ValueError(f"refusing to commission outside .harbor root: {target}")
     if target.exists() and not force:
         raise ValueError(f"refusing to overwrite existing harbor directory: {target}")
     if target.exists():
@@ -981,8 +1100,7 @@ def commission_ship(package_dir: str | Path, dest: str | Path | None = None, for
     shutil.copytree(src, target)
 
     (target / "pack.v1.json").write_text(json.dumps(pack, indent=2, sort_keys=True) + "\n", encoding="utf-8")
-    if not (target / "shipyard.toml").exists():
-        (target / "shipyard.toml").write_text(render_default_config(), encoding="utf-8")
+    (target / "shipyard.toml").write_text(render_default_config(), encoding="utf-8")
 
     digest = hashlib.sha256(manifest_path.read_bytes()).hexdigest()
     book = Logbook(target / ".shipyard")
@@ -1005,6 +1123,87 @@ def commission_ship(package_dir: str | Path, dest: str | Path | None = None, for
         "sea_trials": trials,
         "digest": digest,
     }
+
+
+def _path_matches_deny(target_file: str, deny_entry: str) -> bool:
+    tf = target_file.replace("\\", "/").lstrip("./")
+    dp = deny_entry.replace("\\", "/").lstrip("./").rstrip("/")
+    if not dp:
+        return False
+    if tf == dp or tf.startswith(dp + "/") or Path(tf).name == dp:
+        return True
+    return False
+
+
+def _enforce_ship_execution_policies(
+    ship: dict[str, Any],
+    *,
+    effective_dock: str,
+    dry_run: bool,
+    loaded_packet: dict[str, Any],
+    loaded_config: dict[str, Any],
+    binding: dict[str, Any] | None,
+) -> None:
+    # 1. bridge.approval_gates
+    bridge = ship.get("bridge") if isinstance(ship.get("bridge"), dict) else {}
+    gates = bridge.get("approval_gates", [])
+    if not isinstance(gates, list):
+        raise ValueError("bridge.approval_gates must be a list")
+    dock_action = "pr.merge" if effective_dock == "merge" else ("pr.create" if effective_dock == "pr" else "")
+    if dock_action and not dry_run:
+        for gate in gates:
+            if not isinstance(gate, dict):
+                raise ValueError("bridge.approval_gates entries must be objects")
+            if gate.get("action") == dock_action:
+                mode = str(gate.get("mode", "")).strip().lower()
+                if mode != "auto":
+                    raise ValueError(
+                        f"bridge.approval_gates requires {mode or 'approval'} for {dock_action}; refusing --dock {effective_dock}"
+                    )
+
+    # 2. rudder.deny_paths
+    rudder = ship.get("rudder") if isinstance(ship.get("rudder"), dict) else {}
+    deny_paths = rudder.get("deny_paths", [])
+    if not isinstance(deny_paths, list):
+        raise ValueError("rudder.deny_paths must be a list")
+    target_files = loaded_packet.get("target_files") or []
+    for tf in target_files:
+        if not isinstance(tf, str):
+            continue
+        for dp in deny_paths:
+            if isinstance(dp, str) and _path_matches_deny(tf, dp):
+                raise ValueError(f"packet target_files entry {tf!r} violates rudder.deny_paths ({dp!r})")
+
+    # 3. rigging.secret_slots (required slots must be explicitly bound when executing live)
+    rigging = ship.get("rigging") if isinstance(ship.get("rigging"), dict) else {}
+    secret_slots = rigging.get("secret_slots", [])
+    if not dry_run and isinstance(secret_slots, list):
+        required_slots = [
+            s["name"] for s in secret_slots
+            if isinstance(s, dict) and s.get("required") is True and isinstance(s.get("name"), str)
+        ]
+        if required_slots:
+            secret_bindings = binding.get("secret_bindings", {}) if isinstance(binding, dict) else {}
+            if not isinstance(secret_bindings, dict):
+                raise ValueError("harbor-binding.json secret_bindings must be an object")
+            cfg_allow: set[str] = set()
+            adapters = loaded_config.get("adapters") if isinstance(loaded_config, dict) else {}
+            if isinstance(adapters, dict):
+                for acfg in adapters.values():
+                    if isinstance(acfg, dict) and isinstance(acfg.get("env_allow"), list):
+                        cfg_allow.update(str(x) for x in acfg["env_allow"])
+            missing_slots: list[str] = []
+            for slot_name in required_slots:
+                sb = secret_bindings.get(slot_name)
+                bound_ok = (
+                    isinstance(sb, dict)
+                    and bool(str(sb.get("source") or sb.get("provider") or "").strip())
+                    and str(sb.get("source") or sb.get("provider") or "").strip().upper() != "UNBOUND"
+                )
+                if not bound_ok and slot_name not in cfg_allow:
+                    missing_slots.append(slot_name)
+            if missing_slots:
+                raise ValueError(f"unbound required secret_slots: {', '.join(missing_slots)}")
 
 
 def launch_ship(
@@ -1050,28 +1249,41 @@ def launch_ship(
     ship, _ = load_ship_manifest(target)
     pack = compile_ship_to_pack(ship)
 
+    engine_room = ship.get("engine_room") if isinstance(ship.get("engine_room"), dict) else {}
+    declared_roles = engine_room.get("roles", {})
+    if not isinstance(declared_roles, dict):
+        raise ValueError("engine_room.roles must be an object")
+
     binding_path = target / "harbor-binding.json"
     if binding_path.is_symlink():
         raise ValueError("harbor-binding.json must be a regular file")
+    binding: dict[str, Any] | None = None
     if binding_path.exists():
-        binding = json.loads(
-            _read_regular_text(binding_path),
-            parse_constant=_reject_non_finite,
-            parse_float=_parse_finite_float,
-        )
-        if not isinstance(binding, dict):
+        loaded_binding = _strict_json_loads(_read_regular_text(binding_path))
+        if not isinstance(loaded_binding, dict):
             raise ValueError("harbor-binding.json must decode to an object")
-        engine_bindings = binding.get("engine_bindings", {})
-        if not isinstance(engine_bindings, dict):
+        binding = loaded_binding
+        if "engine_bindings" not in binding or not isinstance(binding["engine_bindings"], dict):
             raise ValueError("harbor-binding.json engine_bindings must be an object")
+        engine_bindings = binding["engine_bindings"]
         unbound: list[str] = []
         for role, cfg in engine_bindings.items():
             if not isinstance(cfg, dict):
                 raise ValueError(f"harbor-binding.json engine_bindings.{role} must be an object")
-            if cfg.get("provider") == "UNBOUND":
+            prov = cfg.get("provider")
+            if not isinstance(prov, str) or not prov.strip() or prov.strip().upper() == "UNBOUND":
                 unbound.append(role)
+        for role in declared_roles:
+            if role not in engine_bindings and role not in unbound:
+                unbound.append(role)
+        if not engine_bindings and declared_roles and not unbound:
+            unbound.extend(declared_roles.keys())
         if unbound and not dry_run:
             raise ValueError(f"unbound engine_room roles: {', '.join(unbound)}")
+    elif execute and not dry_run and declared_roles:
+        raise ValueError(
+            f"harbor-binding.json is required for --execute (unbound engine_room roles: {', '.join(declared_roles)})"
+        )
 
     effective_config: Path | None = None
     if execute:
@@ -1080,8 +1292,17 @@ def launch_ship(
 
         assert packet is not None
         effective_config = Path(config_path) if config_path is not None else (target / "shipyard.toml")
-        load_config(effective_config, allow_default=False)
-        load_packet(packet)
+        loaded_config = load_config(effective_config, allow_default=False)
+        loaded_packet_raw = load_packet(packet)
+        loaded_packet = loaded_packet_raw[0] if isinstance(loaded_packet_raw, tuple) else loaded_packet_raw
+        _enforce_ship_execution_policies(
+            ship,
+            effective_dock=effective_dock,
+            dry_run=dry_run,
+            loaded_packet=loaded_packet,
+            loaded_config=loaded_config,
+            binding=binding,
+        )
 
     trials = run_sea_trials(ship, target)
 

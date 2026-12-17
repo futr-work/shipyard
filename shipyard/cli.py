@@ -281,7 +281,19 @@ def main(argv: list[str] | None = None) -> int:
             return 0
         finally:
             book.close()
-    except (OSError, ValueError, KeyError, IndexError, subprocess.SubprocessError, RunError, BerthError, BerthJoinError, HarborHttpError) as exc:
+    except (
+        OSError,
+        ValueError,
+        TypeError,
+        KeyError,
+        IndexError,
+        RecursionError,
+        subprocess.SubprocessError,
+        RunError,
+        BerthError,
+        BerthJoinError,
+        HarborHttpError,
+    ) as exc:
         if getattr(args, "json", False):
             print(json.dumps({"ok": False, "error": str(exc)}))
         else:
