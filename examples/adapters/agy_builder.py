@@ -84,7 +84,7 @@ def _load_prompt_payload(prompt_file: str) -> tuple[dict[str, Any], str]:
     return data["packet"], feedback
 
 
-def _git_filter_disable_args(worktree: Path, env: dict[str, str]) -> list[str]:
+def _apply_git_filter_disable_env(worktree: Path, env: dict[str, str]) -> None:
     cfg_res = subprocess.run(
         [
             "git",
@@ -104,20 +104,23 @@ def _git_filter_disable_args(worktree: Path, env: dict[str, str]) -> list[str]:
         capture_output=True,
         text=True,
     )
-    extra: list[str] = []
-    for key in sorted({line.strip() for line in cfg_res.stdout.splitlines() if line.strip()}):
-        if key.endswith(".required"):
-            extra.extend(["-c", f"{key}=false"])
-        else:
-            extra.extend(["-c", f"{key}="])
-    return extra
+    keys = sorted({line.strip() for line in cfg_res.stdout.splitlines() if line.strip()})
+    if not keys:
+        return
+    # Use GIT_CONFIG_COUNT/KEY/VALUE so subsection names containing '=' cannot bypass '-c key=val'.
+    env["GIT_CONFIG_COUNT"] = str(len(keys))
+    for idx, key in enumerate(keys):
+        env[f"GIT_CONFIG_KEY_{idx}"] = key
+        env[f"GIT_CONFIG_VALUE_{idx}"] = "false" if key.endswith(".required") else ""
 
 
 def _git(worktree: Path, *args: str, check: bool = True) -> subprocess.CompletedProcess[str]:
     env = os.environ.copy()
     env["GIT_CONFIG_NOSYSTEM"] = "1"
     env["GIT_CONFIG_GLOBAL"] = "/dev/null"
-    filter_args = _git_filter_disable_args(worktree, env) if (not args or args[0] != "config") else []
+    env.pop("GIT_CONFIG_COUNT", None)
+    if not args or args[0] != "config":
+        _apply_git_filter_disable_env(worktree, env)
     try:
         return subprocess.run(
             [
@@ -132,7 +135,10 @@ def _git(worktree: Path, *args: str, check: bool = True) -> subprocess.Completed
                 "core.attributesfile=/dev/null",
                 "-c",
                 "core.pager=cat",
-                *filter_args,
+                "-c",
+                "commit.gpgSign=false",
+                "-c",
+                "gpg.program=/bin/false",
                 *args,
             ],
             cwd=worktree,

@@ -39,10 +39,31 @@ class RunError(Exception):
 def git(
     root: Path, *args: str, check: bool = True
 ) -> subprocess.CompletedProcess[str]:
-    """Run git without a shell in the selected checkout."""
+    """Run git without a shell in the selected checkout, hardened against repo-config command execution."""
+    env = os.environ.copy()
+    env["GIT_CONFIG_NOSYSTEM"] = "1"
+    env["GIT_CONFIG_GLOBAL"] = "/dev/null"
     return subprocess.run(
-        ["git", *args],
+        [
+            "git",
+            "-c",
+            "core.fsmonitor=false",
+            "-c",
+            "core.hooksPath=/dev/null",
+            "-c",
+            "diff.external=",
+            "-c",
+            "core.attributesfile=/dev/null",
+            "-c",
+            "core.pager=cat",
+            "-c",
+            "commit.gpgSign=false",
+            "-c",
+            "gpg.program=/bin/false",
+            *args,
+        ],
         cwd=root,
+        env=env,
         check=check,
         capture_output=True,
         text=True,
@@ -397,7 +418,10 @@ def run_formula(
                 raise RunError("builder_commit mismatch")
 
             diff_path = run_dir / f"diff-{round_number}.patch"
-            diff_path.write_text(git(worktree, "diff", f"{base_sha}..{head}").stdout, encoding="utf-8")
+            diff_path.write_text(
+                git(worktree, "diff", "--no-ext-diff", "--no-textconv", f"{base_sha}..{head}").stdout,
+                encoding="utf-8",
+            )
             outfit_failure = _run_pre_outfit(packet, worktree, round_number, wrap=_wrap(berth, handle, run_dir))
             if outfit_failure:
                 feedback = "PRE_OUTFIT FAILED:\n" + outfit_failure
@@ -407,7 +431,14 @@ def run_formula(
                 break
 
             changed = git(
-                worktree, "-c", "core.quotepath=false", "diff", "--name-only", f"{base_sha}..{head}"
+                worktree,
+                "-c",
+                "core.quotepath=false",
+                "diff",
+                "--no-ext-diff",
+                "--no-textconv",
+                "--name-only",
+                f"{base_sha}..{head}",
             ).stdout.splitlines()
             if deny_paths:
                 from .broker import _path_matches_deny

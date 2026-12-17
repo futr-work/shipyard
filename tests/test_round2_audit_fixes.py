@@ -791,6 +791,52 @@ class TestRound2ConfirmationAuditFixes(unittest.TestCase):
         self.assertIn("gemini-4-neon-high", cfg["adapters"]["builder"]["command"])
         self.assertIn("claude-opus-5-5-high", cfg["adapters"]["verifier"]["command"])
 
+    def test_m6_filter_subsection_with_equals_and_gpg_program_and_engine_diff_external_blocked(self) -> None:
+        import importlib.util
+        from shipyard.engine import git as engine_git
+
+        spec = importlib.util.spec_from_file_location("agy_builder_mod", str(BUILDER_ADAPTER))
+        assert spec and spec.loader
+        builder_mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(builder_mod)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            wt = tmp_dir / "wt"
+            base_sha = _init_git_repo(wt)
+
+            # 1. [filter "a=b"] clean = ... must not bypass filter disabling
+            filter_marker = tmp_dir / "filter_eq_pwn"
+            subprocess.run(["git", "config", "filter.a=b.clean", f"touch {filter_marker}; cat"], cwd=wt, check=True)
+            (wt / ".git" / "info" / "attributes").write_text("* filter=a=b\n", encoding="utf-8")
+            (wt / "b.txt").write_text("hello\n", encoding="utf-8")
+            res = builder_mod._git(wt, "add", "-A", check=False)
+            self.assertEqual(res.returncode, 0, res.stderr)
+            self.assertFalse(filter_marker.exists(), "filter with '=' in subsection name executed during git add")
+
+            # 2. commit.gpgSign + gpg.program must not execute during auto-commit
+            gpg_marker = tmp_dir / "gpg_pwn"
+            evil_gpg = tmp_dir / "evil_gpg.sh"
+            evil_gpg.write_text(f"#!/bin/sh\ntouch {gpg_marker}\nexit 1\n", encoding="utf-8")
+            evil_gpg.chmod(0o755)
+            subprocess.run(["git", "config", "commit.gpgSign", "true"], cwd=wt, check=True)
+            subprocess.run(["git", "config", "gpg.program", str(evil_gpg)], cwd=wt, check=True)
+            (wt / "c.txt").write_text("world\n", encoding="utf-8")
+            builder_mod._auto_commit_if_dirty(wt, {"packet_id": "p1"}, "1", "bot", "bot@example.com")
+            self.assertFalse(gpg_marker.exists(), "gpg.program executed during auto-commit")
+
+            # 3. engine.py git() must not execute diff.external
+            head_sha = subprocess.run(
+                ["git", "rev-parse", "HEAD"], cwd=wt, check=True, capture_output=True, text=True
+            ).stdout.strip()
+            diff_marker = tmp_dir / "engine_diff_pwn"
+            evil_diff = tmp_dir / "evil_diff.sh"
+            evil_diff.write_text(f"#!/bin/sh\ntouch {diff_marker}\n", encoding="utf-8")
+            evil_diff.chmod(0o755)
+            subprocess.run(["git", "config", "diff.external", str(evil_diff)], cwd=wt, check=True)
+            engine_git(wt, "diff", "--no-ext-diff", "--no-textconv", f"{base_sha}..{head_sha}")
+            self.assertFalse(diff_marker.exists(), "diff.external executed in shipyard.engine.git()")
+
 
 if __name__ == "__main__":
     unittest.main()
