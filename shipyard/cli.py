@@ -20,39 +20,45 @@ def output(value: object, as_json: bool) -> None:
 
 
 def parser() -> argparse.ArgumentParser:
-    root = argparse.ArgumentParser(prog="sy")
+    root = argparse.ArgumentParser(
+        prog="sy",
+        description="Shipyard zero-dependency Formula CLI, Shipbroker bridge, Radar, and Logbook.",
+    )
     sub = root.add_subparsers(dest="command", required=True)
-    init = sub.add_parser("init")
-    init.add_argument("--config", default=None)
-    init.add_argument("--force", action="store_true")
-    check = sub.add_parser("check")
-    check.add_argument("--packet", required=True)
-    check.add_argument("--config", default=None)
-    check.add_argument("--json", action="store_true")
+    init = sub.add_parser("init", help="Scaffold shipyard.toml and initialize .shipyard/ state.")
+    init.add_argument("--config", default=None, help="Target config file path (default: shipyard.toml).")
+    init.add_argument("--force", action="store_true", help="Overwrite an existing config file.")
+    check = sub.add_parser("check", help="Validate Order Material Readiness, WIP cap, and cross-family config.")
+    check.add_argument("--packet", required=True, help="Path to Order packet (.toml or .json).")
+    check.add_argument("--config", default=None, help="Path to shipyard.toml.")
+    check.add_argument("--json", action="store_true", help="Emit structured JSON output.")
     for name in ("sling", "run"):
-        command = sub.add_parser(name)
-        command.add_argument("--packet", required=True)
-        command.add_argument("--config", default=None)
-        command.add_argument("--dock", choices=("local", "pr", "merge"), default="pr")
-        command.add_argument("--dry-run", action="store_true")
-        command.add_argument("--force", action="store_true")
-        command.add_argument("--force-reason", default="")
-        command.add_argument("--keep-worktree", action="store_true")
-        command.add_argument("--json", action="store_true")
-    status = sub.add_parser("status")
+        command = sub.add_parser(
+            name,
+            help="Execute a bounded closed-loop Formula voyage for an Order." if name == "sling" else "Alias for sling.",
+        )
+        command.add_argument("--packet", required=True, help="Path to Order packet (.toml or .json).")
+        command.add_argument("--config", default=None, help="Path to shipyard.toml.")
+        command.add_argument("--dock", choices=("local", "pr", "merge"), default="pr", help="Dock target (default: pr).")
+        command.add_argument("--dry-run", action="store_true", help="Validate gates and plan without creating branches or running adapters.")
+        command.add_argument("--force", action="store_true", help="Override soft gate blocks (requires --force-reason).")
+        command.add_argument("--force-reason", default="", help="Audited justification required with --force.")
+        command.add_argument("--keep-worktree", action="store_true", help="Retain the isolated Berth worktree after completion.")
+        command.add_argument("--json", action="store_true", help="Emit structured JSON output.")
+    status = sub.add_parser("status", help="Show active WIP, recent runs, and latest Bridge projection.")
     status.add_argument("--config", default=None)
     status.add_argument("--json", action="store_true")
     status.add_argument("--limit", type=int, default=10)
-    radar = sub.add_parser("radar")
+    radar = sub.add_parser("radar", help="Run airgapped Radar feed scans against fleet inventory.")
     radar_sub = radar.add_subparsers(dest="radar_command", required=True)
-    scan = radar_sub.add_parser("scan")
+    scan = radar_sub.add_parser("scan", help="Match a bounded advisory feed against fleet inventory.")
     scan.add_argument("--feed", required=True)
     scan.add_argument("--inventory", required=True)
     scan.add_argument("--config", default=None)
     scan.add_argument("--emit-orders-dir")
     scan.add_argument("--allow-remote", action="store_true")
     scan.add_argument("--json", action="store_true")
-    projection = sub.add_parser("projection")
+    projection = sub.add_parser("projection", help="Export read-only Bridge projection documents.")
     proj_sub = projection.add_subparsers(dest="projection_command", required=True)
     export = proj_sub.add_parser("export")
     export.add_argument("--out")
@@ -63,7 +69,7 @@ def parser() -> argparse.ArgumentParser:
         cmd = proj_sub.add_parser(name)
         cmd.add_argument("--limit", type=int, default=1000)
         cmd.add_argument("--json", action="store_true")
-    logbook = sub.add_parser("logbook")
+    logbook = sub.add_parser("logbook", help="Inspect or commit structured Logbook memory records.")
     log_sub = logbook.add_subparsers(dest="log_command", required=True)
     for name in ("list", "search", "stats", "commit"):
         command = log_sub.add_parser(name)
@@ -79,23 +85,51 @@ def parser() -> argparse.ArgumentParser:
     commit.add_argument("--kind", required=True, choices=("fact", "receipt", "lesson", "quarantine"))
     commit.add_argument("--idempotency-key", required=True)
     commit.add_argument("--content", required=True)
-    commission = sub.add_parser("commission")
-    commission.add_argument("package")
-    commission.add_argument("--dest", default=None)
-    commission.add_argument("--force", action="store_true")
-    commission.add_argument("--json", action="store_true")
-    launch = sub.add_parser("launch")
-    launch.add_argument("harbor_dir")
-    launch.add_argument("--dry-run", action="store_true")
-    launch.add_argument("--execute", action="store_true")
-    launch.add_argument("--packet", default=None)
-    launch.add_argument("--config", default=None)
-    launch.add_argument("--dock", choices=("local", "pr", "merge"), default=None)
-    launch.add_argument("--force", action="store_true")
-    launch.add_argument("--force-reason", default="")
-    launch.add_argument("--keep-worktree", action="store_true")
-    launch.add_argument("--json", action="store_true")
-    berth = sub.add_parser("berth")
+    commission = sub.add_parser(
+        "commission",
+        help="Validate a Shipbroker ship.v1 package, run Sea Trials, and compile pack.v1.json.",
+    )
+    commission.add_argument("package", help="Path to Shipbroker package directory containing ship.yaml or ship.json.")
+    commission.add_argument("--dest", default=None, help="Destination Harbor directory (default: .harbor/<ship_id>).")
+    commission.add_argument("--force", action="store_true", help="Overwrite an existing Harbor directory.")
+    commission.add_argument("--json", action="store_true", help="Emit structured JSON output.")
+    launch = sub.add_parser(
+        "launch",
+        help="Verify a commissioned Harbor (default ready/dry-run) or execute an Order via sy sling (--execute).",
+        description=(
+            "Verify a commissioned Harbor's ship manifest, bindings, and Sea Trials (default mode: ready; "
+            "with --dry-run: dry_run). Pass --execute --packet FILE to dispatch the Order through sy sling "
+            "using <harbor_dir>/shipyard.toml by default and --dock local by default."
+        ),
+    )
+    launch.add_argument("harbor_dir", help="Path to a commissioned Harbor directory.")
+    launch.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="Validate without requiring bound roles; with --execute, validate plan without creating branches or running adapters.",
+    )
+    launch.add_argument(
+        "--execute",
+        action="store_true",
+        help="Dispatch an Order through sy sling after Sea Trials and binding checks pass (requires --packet).",
+    )
+    launch.add_argument("--packet", default=None, help="Path to Order packet (.toml or .json); requires --execute.")
+    launch.add_argument(
+        "--config",
+        default=None,
+        help="Override shipyard.toml path (default: <harbor_dir>/shipyard.toml); requires --execute.",
+    )
+    launch.add_argument(
+        "--dock",
+        choices=("local", "pr", "merge"),
+        default=None,
+        help="Dock mode for --execute (default: local); requires --execute.",
+    )
+    launch.add_argument("--force", action="store_true", help="Forward --force to sy sling (requires --execute and --force-reason).")
+    launch.add_argument("--force-reason", default="", help="Audited override reason forwarded with --force (requires --execute).")
+    launch.add_argument("--keep-worktree", action="store_true", help="Retain the isolated Berth worktree after --execute.")
+    launch.add_argument("--json", action="store_true", help="Emit structured JSON output.")
+    berth = sub.add_parser("berth", help="Attach a local Berth runner to a Managed Harbor.")
     berth_sub = berth.add_subparsers(dest="berth_command", required=True)
     berth_join = berth_sub.add_parser("join")
     berth_join.add_argument("--harbor-url", required=True)

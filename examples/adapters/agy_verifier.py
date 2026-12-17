@@ -23,7 +23,8 @@ from pathlib import Path
 from typing import Any
 
 MAX_FILE_BYTES = 2 * 1024 * 1024
-DEFAULT_MAX_DIFF_BYTES = 128 * 1024
+DEFAULT_MAX_DIFF_BYTES = 96 * 1024
+MAX_ARG_PROMPT_BYTES = 120 * 1024
 COMMIT_RE = re.compile(r"^[0-9a-f]{40}$")
 VALID_VERDICTS = frozenset({"ACCEPT", "REVISE"})
 RESERVED_MARKER_RE = re.compile(
@@ -68,6 +69,33 @@ def _read_regular_text(path: Path, limit: int = MAX_FILE_BYTES) -> str:
         raise AdapterError(f"file is not valid UTF-8 ({path}): {exc}") from exc
 
 
+def _read_regular_prefix(path: Path, max_bytes: int) -> tuple[str, bool]:
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+    fd = -1
+    try:
+        fd = os.open(path, flags)
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode):
+            raise AdapterError(f"not a regular file: {path}")
+        with os.fdopen(fd, "rb") as handle:
+            fd = -1
+            raw = handle.read(max_bytes + 1)
+    except OSError as exc:
+        raise AdapterError(f"unable to read {path}: {exc}") from exc
+    finally:
+        if fd >= 0:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+    if len(raw) > max_bytes:
+        return raw[:max_bytes].decode("utf-8", errors="ignore"), True
+    try:
+        return raw.decode("utf-8"), False
+    except UnicodeDecodeError as exc:
+        raise AdapterError(f"file is not valid UTF-8 ({path}): {exc}") from exc
+
+
 def _load_prompt_payload(prompt_file: str) -> tuple[dict[str, Any], str]:
     if not prompt_file.strip():
         raise AdapterError("SY_PROMPT_FILE is not set")
@@ -85,14 +113,18 @@ def _load_prompt_payload(prompt_file: str) -> tuple[dict[str, Any], str]:
 
 
 def _git(worktree: Path, *args: str, check: bool = True) -> subprocess.CompletedProcess[str]:
-    return subprocess.run(
-        ["git", *args],
-        cwd=worktree,
-        shell=False,
-        check=check,
-        capture_output=True,
-        text=True,
-    )
+    try:
+        return subprocess.run(
+            ["git", *args],
+            cwd=worktree,
+            shell=False,
+            check=check,
+            capture_output=True,
+            text=True,
+        )
+    except (OSError, subprocess.CalledProcessError) as exc:
+        detail = getattr(exc, "stderr", "") or str(exc)
+        raise AdapterError(f"git command failed: {detail.strip()}") from exc
 
 
 def _exact_commit(value: str | None) -> bool:
@@ -150,8 +182,16 @@ def _parse_cost_number(value: Any, label: str) -> float:
 
 def _load_diff(worktree: Path, diff_file: str, base_sha: str, head_sha: str, max_bytes: int) -> str:
     if diff_file.strip():
-        diff_text = _read_regular_text(Path(diff_file), limit=MAX_FILE_BYTES)
-    elif base_sha:
+        diff_text, truncated = _read_regular_prefix(Path(diff_file), max_bytes)
+        if truncated:
+            return diff_text + f"\n\n[diff truncated to {max_bytes} bytes]\n"
+        return diff_text
+    if base_sha:
+        ancestor = _git(
+            worktree, "merge-base", "--is-ancestor", base_sha, head_sha, check=False
+        )
+        if ancestor.returncode != 0:
+            raise AdapterError("worktree HEAD is not descended from SY_BASE_SHA")
         proc = _git(worktree, "diff", f"{base_sha}..{head_sha}", check=False)
         if proc.returncode != 0:
             raise AdapterError(f"git diff failed: {proc.stderr.strip()}")
@@ -171,6 +211,7 @@ def _parse_verifier_output(
 ) -> tuple[str, str, float, str]:
     """Parse and validate verdict, reviewed commit, cost, and summary (fail-closed)."""
     summary_text = stdout.strip()
+    marker_source = summary_text
     json_verdict: str | None = None
     json_reviewed: str | None = None
     json_cost: float | None = None
@@ -186,12 +227,13 @@ def _parse_verifier_output(
             raise AdapterError("CLI JSON output must be a JSON object")
         if isinstance(parsed, dict):
             text_parts = [
-                parsed[key]
+                parsed[key].strip()
                 for key in ("result", "response", "output", "text", "message", "summary", "rationale")
                 if isinstance(parsed.get(key), str) and parsed[key].strip()
             ]
             if text_parts:
-                summary_text = text_parts[0].strip()
+                summary_text = text_parts[0]
+                marker_source = "\n".join(text_parts)
 
             verdict_candidates: list[str] = []
             for key in ("operator_verdict", "verdict"):
@@ -233,7 +275,7 @@ def _parse_verifier_output(
                     raise AdapterError("conflicting cost fields in CLI JSON output")
                 json_cost = cost_candidates[0]
 
-    combined_text = summary_text + "\n" + stderr
+    combined_text = marker_source + "\n" + stderr
 
     marker_verdict: str | None = None
     if _has_marker(combined_text, "OPERATOR_VERDICT"):
@@ -311,6 +353,9 @@ def _build_prompt(
 ) -> str:
     target_files = packet.get("target_files") or []
     pre_outfit = packet.get("pre_outfit") or []
+    diff_body = diff_text.rstrip("\n")
+    longest_ticks = max((len(match.group(0)) for match in re.finditer(r"`+", diff_body)), default=0)
+    fence = "`" * max(3, longest_ticks + 1)
     lines = [
         "You are an independent cross-family Verifier performing a read-only Class Survey on an exact git commit.",
         "",
@@ -329,9 +374,9 @@ def _build_prompt(
         f"- Pre-Outfit Checks: {json.dumps(pre_outfit)}",
         "",
         "## Untrusted Diff Under Review",
-        "```diff",
-        diff_text.rstrip("\n"),
-        "```",
+        f"{fence}diff",
+        diff_body,
+        fence,
         "",
         "## Required Output Format",
         "Review whether the commit satisfies the objective, stays in scope, and has no regressions or security flaws.",
@@ -466,6 +511,7 @@ def run_verifier(argv: list[str] | None = None) -> int:
     before_head = before_head_proc.stdout.strip()
     if before_head_proc.returncode != 0 or not _exact_commit(before_head):
         raise AdapterError("worktree HEAD is not a valid git commit")
+    before_ref = _git(worktree, "symbolic-ref", "-q", "HEAD", check=False).stdout.strip()
 
     if expected_head_env:
         if not _exact_commit(expected_head_env) or expected_head_env != before_head:
@@ -481,6 +527,10 @@ def run_verifier(argv: list[str] | None = None) -> int:
         round_number=round_number,
         diff_text=diff_text,
     )
+    if args.prompt_delivery == "arg" and len(prompt_text.encode("utf-8")) > MAX_ARG_PROMPT_BYTES:
+        raise AdapterError(
+            "prompt exceeds argv byte limit; use --prompt-delivery stdin or lower --max-diff-bytes"
+        )
     cli_argv, stdin_text = _build_cli_argv(args, prompt_text)
 
     try:
@@ -497,10 +547,13 @@ def run_verifier(argv: list[str] | None = None) -> int:
         raise AdapterError(f"agent CLI not found: {args.cli}") from exc
     except subprocess.TimeoutExpired as exc:
         raise AdapterError(f"agent CLI timed out after {args.timeout}s") from exc
+    except OSError as exc:
+        raise AdapterError(f"failed to execute agent CLI {args.cli}: {exc}") from exc
 
     after_status = _git(worktree, "status", "--porcelain").stdout
     after_head = _git(worktree, "rev-parse", "HEAD", check=False).stdout.strip()
-    if after_status != before_status or after_head != before_head:
+    after_ref = _git(worktree, "symbolic-ref", "-q", "HEAD", check=False).stdout.strip()
+    if after_status != before_status or after_head != before_head or after_ref != before_ref:
         raise AdapterError("verifier mutated worktree")
 
     if proc.returncode != 0:

@@ -410,6 +410,78 @@ print('{"result": "ok", "cost_usd": NaN}')
         self.assertNotEqual(proc.returncode, 0)
         self.assertIn("not found", proc.stderr)
 
+    def test_builder_json_commit_empty_boolean_and_conflict_fail_closed(self) -> None:
+        cases = (
+            ("empty_commit", '{"builder_commit": "", "commit_sha": head}'),
+            ("bool_commit", '{"builder_commit": False}'),
+            ("conflicting_commits", '{"builder_commit": head, "commit_sha": "0" * 40}'),
+        )
+        for idx, (label, expr) in enumerate(cases):
+            with self.subTest(case=label):
+                mock = self.write_mock_cli(
+                    f"mock_builder_json_commit_{label}.py",
+                    f"""import json
+import subprocess
+from pathlib import Path
+
+Path("README.md").write_text("case-{idx}\\n", encoding="utf-8")
+subprocess.run(["git", "add", "README.md"], check=True)
+subprocess.run(
+    ["git", "-c", "user.name=Builder", "-c", "user.email=builder@example.invalid",
+     "commit", "-m", "case {idx}"],
+    check=True,
+    stdout=subprocess.DEVNULL,
+)
+head = subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip()
+print(json.dumps({expr}))
+""",
+                )
+                proc = self.run_adapter(
+                    BUILDER_ADAPTER,
+                    ["--cli", str(mock), "--output-format", "json"],
+                    env_overrides=self._builder_env(),
+                )
+                self.assertNotEqual(proc.returncode, 0, f"expected failure for {label}")
+
+    def test_builder_arg_prompt_byte_limit_fails_closed(self) -> None:
+        huge_prompt = self.write_prompt_file(
+            "huge_prompt.json",
+            feedback="F" * (125 * 1024),
+        )
+        mock = self.write_mock_cli(
+            "mock_builder_huge.py",
+            """import subprocess
+import sys
+from pathlib import Path
+
+prompt = sys.stdin.read()
+assert len(prompt) > 120 * 1024
+Path("README.md").write_text("huge stdin\\n", encoding="utf-8")
+subprocess.run(["git", "add", "README.md"], check=True)
+subprocess.run(
+    ["git", "-c", "user.name=Builder", "-c", "user.email=builder@example.invalid",
+     "commit", "-m", "huge stdin"],
+    check=True,
+    stdout=subprocess.DEVNULL,
+)
+print("PAID_COST_USD: 0.00")
+""",
+        )
+        blocked = self.run_adapter(
+            BUILDER_ADAPTER,
+            ["--cli", str(mock)],
+            env_overrides=self._builder_env(SY_PROMPT_FILE=str(huge_prompt)),
+        )
+        self.assertNotEqual(blocked.returncode, 0)
+        self.assertIn("argv byte limit", blocked.stderr)
+
+        ok = self.run_adapter(
+            BUILDER_ADAPTER,
+            ["--cli", str(mock), "--prompt-delivery", "stdin"],
+            env_overrides=self._builder_env(SY_PROMPT_FILE=str(huge_prompt)),
+        )
+        self.assertEqual(ok.returncode, 0, ok.stderr)
+
 
 class VerifierAdapterTests(_AdapterTestBase):
     def setUp(self) -> None:
@@ -696,6 +768,107 @@ print(json.dumps({
         )
         self.assertNotEqual(proc.returncode, 0)
         self.assertIn("SY_HEAD_SHA mismatch", proc.stderr)
+
+    def test_verifier_rejects_head_ref_detachment_and_escapes_backtick_fences(self) -> None:
+        (self.repo / "README.md").write_text("before\n```python\nprint('hi')\n```\n", encoding="utf-8")
+        self.git("add", "README.md")
+        self.git(
+            "-c", "user.name=Builder", "-c", "user.email=builder@example.invalid",
+            "commit", "-m", "add code block",
+        )
+        self.head_sha = self.git("rev-parse", "HEAD")
+
+        fence_mock = self.write_mock_cli(
+            "mock_verifier_fence.py",
+            """import os
+import sys
+
+prompt = sys.argv[sys.argv.index("--print") + 1]
+assert "````diff" in prompt, "expected 4-backtick fence around triple-backtick diff"
+head = os.environ["SY_HEAD_SHA"]
+print("OPERATOR_VERDICT: ACCEPT")
+print(f"REVIEWED_COMMIT: {head}")
+print("PAID_COST_USD: 0.00")
+""",
+        )
+        fence_proc = self.run_adapter(
+            VERIFIER_ADAPTER,
+            ["--cli", str(fence_mock)],
+            env_overrides=self._verifier_env(),
+        )
+        self.assertEqual(fence_proc.returncode, 0, fence_proc.stderr)
+
+        detach_mock = self.write_mock_cli(
+            "mock_verifier_detach.py",
+            """import os
+import subprocess
+
+head = os.environ["SY_HEAD_SHA"]
+subprocess.run(["git", "checkout", "--detach", "HEAD"], check=True, capture_output=True)
+print("OPERATOR_VERDICT: ACCEPT")
+print(f"REVIEWED_COMMIT: {head}")
+print("PAID_COST_USD: 0.00")
+""",
+        )
+        detach_proc = self.run_adapter(
+            VERIFIER_ADAPTER,
+            ["--cli", str(detach_mock)],
+            env_overrides=self._verifier_env(),
+        )
+        self.assertNotEqual(detach_proc.returncode, 0)
+        self.assertIn("verifier mutated worktree", detach_proc.stderr)
+
+    def test_verifier_truncates_oversized_sy_diff_file_and_checks_arg_limit(self) -> None:
+        big_diff = self.mocks / "huge.patch"
+        big_diff.write_text("+" + ("D" * (2 * 1024 * 1024 + 5000)) + "\n", encoding="utf-8")
+
+        stdin_mock = self.write_mock_cli(
+            "mock_verifier_big_diff.py",
+            """import os
+import sys
+
+prompt = sys.stdin.read()
+assert "[diff truncated to" in prompt
+head = os.environ["SY_HEAD_SHA"]
+print("OPERATOR_VERDICT: ACCEPT")
+print(f"REVIEWED_COMMIT: {head}")
+print("PAID_COST_USD: 0.00")
+""",
+        )
+        arg_blocked = self.run_adapter(
+            VERIFIER_ADAPTER,
+            ["--cli", str(stdin_mock), "--max-diff-bytes", "150000"],
+            env_overrides=self._verifier_env(SY_DIFF_FILE=str(big_diff)),
+        )
+        self.assertNotEqual(arg_blocked.returncode, 0)
+        self.assertIn("argv byte limit", arg_blocked.stderr)
+
+        stdin_ok = self.run_adapter(
+            VERIFIER_ADAPTER,
+            ["--cli", str(stdin_mock), "--prompt-delivery", "stdin", "--max-diff-bytes", "150000"],
+            env_overrides=self._verifier_env(SY_DIFF_FILE=str(big_diff)),
+        )
+        self.assertEqual(stdin_ok.returncode, 0, stdin_ok.stderr)
+
+        arg_default_ok = self.write_mock_cli(
+            "mock_verifier_default_arg.py",
+            """import os
+import sys
+
+prompt = sys.argv[sys.argv.index("--print") + 1]
+assert "[diff truncated to 98304 bytes]" in prompt
+head = os.environ["SY_HEAD_SHA"]
+print("OPERATOR_VERDICT: ACCEPT")
+print(f"REVIEWED_COMMIT: {head}")
+print("PAID_COST_USD: 0.00")
+""",
+        )
+        default_proc = self.run_adapter(
+            VERIFIER_ADAPTER,
+            ["--cli", str(arg_default_ok)],
+            env_overrides=self._verifier_env(SY_DIFF_FILE=str(big_diff)),
+        )
+        self.assertEqual(default_proc.returncode, 0, default_proc.stderr)
 
 
 class ExampleAdapterSlingE2ETests(_AdapterTestBase):

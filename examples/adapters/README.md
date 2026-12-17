@@ -1,12 +1,12 @@
 # Shipyard CLI Adapters
 
-Shipyard (`sy sling`) delegates building and cross-family verification to external executables configured in `shipyard.toml`. This directory provides two standalone, zero-dependency reference adapters—[`agy_builder.py`](agy_builder.py) and [`agy_verifier.py`](agy_verifier.py)—written solely with the Python 3.12+ standard library.
+Shipyard (`sy sling` and `sy launch --execute --packet ...`) delegates building and cross-family verification to external executables configured in `shipyard.toml`. This directory provides two standalone, zero-dependency reference adapters—[`agy_builder.py`](agy_builder.py) and [`agy_verifier.py`](agy_verifier.py)—written solely with the Python 3.12+ standard library.
 
 ## 1. Overview
 
 Shipyard's adapter contract is vendor-, domain-, and runtime-agnostic:
 
-- **Zero external dependencies**: Both reference scripts run on Python 3.12+ stdlib only (`subprocess` with `shell=False`, `json`, `argparse`, `pathlib`, `re`).
+- **Zero external dependencies**: Both reference scripts run on Python 3.12+ stdlib only (`argparse`, `json`, `math`, `os`, `pathlib`, `re`, `stat`, `subprocess` with `shell=False`, `sys`).
 - **Any coding CLI**: While they default to `--cli agy`, both scripts wrap any non-interactive CLI agent via flags or `SY_ADAPTER_*` environment variables.
 - **Process boundary**: Shipyard executes each adapter directly as an `argv` array (`shell=False`) with `cwd` set to the isolated Berth git worktree (or inside a container lane).
 
@@ -66,7 +66,7 @@ Shipyard parses line-oriented `KEY: VALUE` markers from `stdout + "\n" + stderr`
 | `BUILDER_COMMIT` | Builder (optional for engine; always emitted by `agy_builder.py`) | Exact 40-char lowercase hex SHA (`^[0-9a-f]{40}$`). If present, must match `git rev-parse HEAD`. |
 | `OPERATOR_VERDICT` | Verifier (required) | Must be exactly `ACCEPT` or `REVISE`. |
 | `REVIEWED_COMMIT` | Verifier (required) | Exact 40-char lowercase hex SHA matching `HEAD` (and `SY_HEAD_SHA`). |
-| `PAID_COST_USD` | Builder / Verifier / Advisor | Finite, non-negative number (`>= 0`, no `NaN`/`Inf`/booleans). Missing marker defaults to `0.0`; malformed or conflicting value fails closed. |
+| `PAID_COST_USD` | Verifier / Advisor (and emitted by `agy_builder.py` for telemetry consistency) | Finite, non-negative number (`>= 0`, no `NaN`/`Inf`/booleans). Missing marker defaults to `0.0`; malformed or conflicting value fails closed. `shipyard/engine.py` aggregates Verifier and Advisor costs. |
 | `PR_URL` | Dock (`pr_command`) | URL of the opened PR (first `PR_URL:` line in stdout, or last non-empty line if omitted). |
 
 ### Fail-Closed Guarantees
@@ -74,7 +74,7 @@ Shipyard parses line-oriented `KEY: VALUE` markers from `stdout + "\n" + stderr`
 1. **Exact 40-char lowercase hex SHA**: All commit markers (`BUILDER_COMMIT`, `REVIEWED_COMMIT`) and SHA env vars (`SY_BASE_SHA`, `SY_HEAD_SHA`) must match `^[0-9a-f]{40}$`. Short SHAs, uppercase hex, or branch names are rejected.
 2. **Unambiguous single values**: `parse_marker` rejects empty marker values or multiple differing values for the same marker key. Both reference adapters also sanitize agent summary lines matching any reserved marker prefix (`BUILDER_COMMIT`, `OPERATOR_VERDICT`, `REVIEWED_COMMIT`, `PAID_COST_USD`, `PR_URL`) by prefixing them with `| ` so freeform text cannot collide with canonical markers.
 3. **Clean Builder git state & advancement**: After the Builder exits, the worktree must have a clean `git status --porcelain`, remain on `refs/heads/<SY_BRANCH>` (never detached HEAD), advance `HEAD` beyond `SY_BASE_SHA` (and beyond the previous round's `HEAD`), and descend from `SY_BASE_SHA` (`git merge-base --is-ancestor`).
-4. **Read-only Verifier worktree check**: `agy_verifier.py` records `git status --porcelain` and `git rev-parse HEAD` before and after invoking the CLI and fails closed (`verifier mutated worktree`) if any file or git state changed. Diffs and repo contents are framed as untrusted data.
+4. **Read-only Verifier worktree check**: `agy_verifier.py` records `git status --porcelain`, `git rev-parse HEAD`, and `git symbolic-ref -q HEAD` before and after invoking the CLI and fails closed (`verifier mutated worktree`) if any file, commit, or branch ref changed. Diffs and repo contents are framed as untrusted data inside a dynamically sized backtick fence.
 5. **Cross-family verification**: `adapters.builder.family` and `adapters.verifier.family` in `shipyard.toml` must both be non-empty and must differ case-insensitively (`builder.family.lower() != verifier.family.lower()`), enforced at config/preflight and run time.
 
 ---
@@ -131,7 +131,7 @@ merge_command = []
 
 ### Adapting `agy_builder.py` / `agy_verifier.py` via Flags
 
-Both reference scripts expose flags (and `SY_ADAPTER_CLI`, `SY_ADAPTER_MODEL`, `SY_ADAPTER_EFFORT` env overrides) to match arbitrary non-interactive CLI conventions:
+Both reference scripts expose flags (and `SY_ADAPTER_CLI`, `SY_ADAPTER_MODEL`, `SY_ADAPTER_EFFORT` env overrides — add any `SY_ADAPTER_*` variable you rely on to `env_allow` in `shipyard.toml` so Shipyard's environment scrubber forwards it) to match arbitrary non-interactive CLI conventions:
 
 | Flag | Default (Builder / Verifier) | Purpose |
 | :--- | :--- | :--- |
@@ -141,11 +141,11 @@ Both reference scripts expose flags (and `SY_ADAPTER_CLI`, `SY_ADAPTER_MODEL`, `
 | `--mode` | `accept-edits` / `plan` | Passed as `--mode <val>`; pass `--mode ""` to omit |
 | `--output-format` | `text` | `text`, `json`, or `""` to omit `--output-format` |
 | `--prompt-flag` | `--print` | Prompt flag preceding the prompt; pass `--prompt-flag ""` to omit |
-| `--prompt-delivery` | `arg` | `arg` (append prompt to `argv`) or `stdin` (pipe prompt on stdin) |
+| `--prompt-delivery` | `arg` | `arg` (append prompt to `argv`, bounded to 120 KiB to stay below Linux `MAX_ARG_STRLEN`) or `stdin` (pipe prompt on stdin) |
 | `--no-disable-slash-commands` | disabled by default (`--disable-slash-commands` passed) | Omit `--disable-slash-commands` for CLIs that do not support it |
 | `--extra-arg` | `[]` | Repeatable literal argument forwarded to the CLI |
-| `--auto-commit` | `false` *(Builder only)* | Stage and commit dirty changes after CLI exit (uses `--git-name` / `--git-email` fallback) |
-| `--max-diff-bytes` | `131072` *(Verifier only)* | Cap embedded diff size (128 KiB default) |
+| `--auto-commit` | `false` *(Builder only)* | Stage and commit dirty changes after CLI exit (uses `--git-name` `"Shipyard Builder"` / `--git-email` `"builder@example.invalid"` fallback) |
+| `--max-diff-bytes` | `98304` *(Verifier only)* | Cap embedded diff size (96 KiB default, leaving headroom for `arg` prompt delivery; pair larger values with `--prompt-delivery stdin`) |
 | `--timeout` | `270` | Subprocess timeout in seconds |
 
 Example adapting to a CLI that reads prompts from `stdin`, uses `--quiet`, and rejects `--mode` / `--output-format` / `--disable-slash-commands`:
@@ -175,7 +175,7 @@ If you prefer a purpose-built script instead of the reference templates, a minim
 
 ```python
 #!/usr/bin/env python3
-import json, os, subprocess, sys
+import json, os, subprocess
 from pathlib import Path
 
 payload = json.loads(Path(os.environ["SY_PROMPT_FILE"]).read_text(encoding="utf-8"))

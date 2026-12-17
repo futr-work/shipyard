@@ -5,8 +5,10 @@ from __future__ import annotations
 import hashlib
 import json
 import math
+import os
 import re
 import shutil
+import stat
 import subprocess
 from pathlib import Path
 from typing import Any
@@ -16,6 +18,7 @@ from .logbook import Logbook
 
 SHIP_SCHEMA_ID = "https://futr.work/shipbroker/spec/schemas/ship.v1.schema.json"
 REQUIRED_SECTIONS = ("hull", "bridge", "engine_room", "rudder", "rigging", "cargo", "logbook", "sea_trials")
+_MAX_MANIFEST_BYTES = 2 * 1024 * 1024
 
 _NON_FINITE_RE = re.compile(r"^[+-]?(?:\.inf|\.nan)$", re.IGNORECASE)
 _BLOCK_SCALAR_HEADER_RE = re.compile(r"^([|>])(?:([+-])([1-9])?|([1-9])([+-])?)?$")
@@ -115,8 +118,40 @@ def _decode_double_quoted(inner: str) -> str:
     return "".join(out)
 
 
+def _read_regular_text(path: Path, limit: int = _MAX_MANIFEST_BYTES) -> str:
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+    fd = -1
+    try:
+        fd = os.open(path, flags)
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode):
+            raise ValueError(f"{path.name} must be a regular file")
+        if info.st_size > limit:
+            raise ValueError(f"{path.name} exceeds size limit")
+        with os.fdopen(fd, "rb") as handle:
+            fd = -1
+            raw = handle.read(limit + 1)
+    except OSError as exc:
+        raise ValueError(f"unable to read {path.name}: {exc}") from exc
+    finally:
+        if fd >= 0:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+    if len(raw) > limit:
+        raise ValueError(f"{path.name} exceeds size limit")
+    try:
+        return raw.decode("utf-8")
+    except UnicodeDecodeError as exc:
+        raise ValueError(f"{path.name} must be valid UTF-8: {exc}") from exc
+
+
 def _split_flow(inner: str) -> list[str]:
-    parts, buf, depth, sq, dq, esc = [], [], 0, False, False, False
+    parts: list[str] = []
+    buf: list[str] = []
+    stack: list[str] = []
+    sq = dq = esc = False
     token_start = True
     i = 0
     n = len(inner)
@@ -160,13 +195,18 @@ def _split_flow(inner: str) -> list[str]:
             buf.append(ch)
             i += 1
             continue
-        if ch in "[{":
-            depth += 1
+        if ch == "[":
+            stack.append("]")
+            token_start = True
+        elif ch == "{":
+            stack.append("}")
             token_start = True
         elif ch in "]}":
-            depth -= 1
+            if not stack or stack[-1] != ch:
+                raise ValueError(f"mismatched closing delimiter {ch!r} in flow collection: {inner}")
+            stack.pop()
             token_start = False
-        elif ch == "," and depth == 0:
+        elif ch == "," and not stack:
             item = "".join(buf).strip()
             if not item:
                 raise ValueError(f"empty element in flow collection: {inner}")
@@ -181,7 +221,7 @@ def _split_flow(inner: str) -> list[str]:
             token_start = False
         buf.append(ch)
         i += 1
-    if sq or dq or depth != 0:
+    if sq or dq or stack:
         raise ValueError(f"unterminated flow collection: {inner}")
     tail = "".join(buf).strip()
     if tail:
@@ -212,6 +252,9 @@ def _parse_scalar(raw: str) -> Any:
     if val.startswith("["):
         if len(val) < 2 or not val.endswith("]"):
             raise ValueError(f"invalid flow sequence: {val}")
+        _, flow_stack, _, _, _, _, end_pos = _scan_flow_line(val, [], False, False, False, True)
+        if flow_stack or end_pos != len(val):
+            raise ValueError(f"invalid flow sequence: {val}")
         try:
             return json.loads(val, parse_constant=_reject_non_finite, parse_float=_parse_finite_float)
         except json.JSONDecodeError:
@@ -219,6 +262,9 @@ def _parse_scalar(raw: str) -> Any:
             return [_parse_scalar(x) for x in _split_flow(inner)] if inner else []
     if val.startswith("{"):
         if len(val) < 2 or not val.endswith("}"):
+            raise ValueError(f"invalid flow mapping: {val}")
+        _, flow_stack, _, _, _, _, end_pos = _scan_flow_line(val, [], False, False, False, True)
+        if flow_stack or end_pos != len(val):
             raise ValueError(f"invalid flow mapping: {val}")
         try:
             return json.loads(val, parse_constant=_reject_non_finite, parse_float=_parse_finite_float)
@@ -235,7 +281,7 @@ def _parse_scalar(raw: str) -> Any:
             return out
     if re.fullmatch(r"[+-]?[0-9]+", val):
         return int(val)
-    if re.fullmatch(r"[+-]?[0-9]+\.[0-9]+(?:[eE][+-]?[0-9]+)?", val):
+    if re.fullmatch(r"[+-]?(?:[0-9]+\.[0-9]+(?:[eE][+-]?[0-9]+)?|[0-9]+[eE][+-]?[0-9]+)", val):
         num = float(val)
         if not math.isfinite(num):
             raise ValueError(f"non-finite YAML float: {val}")
@@ -582,7 +628,7 @@ def _scan_flow_line(
         elif not ch.isspace():
             token_start = False
         i += 1
-    return text.rstrip(), stack, sq, dq, esc, token_start, -1
+    return (text if dq else text.rstrip()), stack, sq, dq, esc, token_start, -1
 
 
 def _parse_flow_collection(lines: list[tuple[int, str]], idx: int, parent_indent: int, first_rest: str) -> tuple[Any, int]:
@@ -592,6 +638,10 @@ def _parse_flow_collection(lines: list[tuple[int, str]], idx: int, parent_indent
         _check_trailing_comment(first_rest[end_pos:], "flow collection")
         return _parse_scalar(chunk), idx
 
+    escaped_nl = False
+    if dq:
+        chunk, escaped_nl = _split_trailing_escape(chunk)
+        esc = False
     chunks = [chunk]
     while stack:
         idx = _skip_trivia(lines, idx)
@@ -606,11 +656,18 @@ def _parse_flow_collection(lines: list[tuple[int, str]], idx: int, parent_indent
         chunk, stack, sq, dq, esc, token_start, end_pos = _scan_flow_line(
             line_text, stack, sq, dq, esc, token_start
         )
+        next_escaped_nl = False
+        if dq and end_pos == -1:
+            chunk, next_escaped_nl = _split_trailing_escape(chunk)
+            esc = False
+        if not escaped_nl:
+            chunks.append(" ")
         chunks.append(chunk)
+        escaped_nl = next_escaped_nl
         if not stack and end_pos != -1:
             _check_trailing_comment(line_text[end_pos:], "flow collection")
             break
-    return _parse_scalar(" ".join(chunks)), idx
+    return _parse_scalar("".join(chunks)), idx
 
 
 def _parse_plain_scalar(lines: list[tuple[int, str]], idx: int, parent_indent: int, first_rest: str) -> tuple[Any, int]:
@@ -798,7 +855,10 @@ def _parse_yaml(
 
 def _parse_yaml_document(raw: str) -> Any:
     parsed: list[tuple[int, str]] = []
-    raw_lines = raw.replace("\r\n", "\n").replace("\r", "\n").split("\n")
+    normalized = raw.replace("\r\n", "\n").replace("\r", "\n")
+    if normalized.endswith("\n"):
+        normalized = normalized[:-1]
+    raw_lines = normalized.split("\n") if normalized else []
     for lineno, raw_line in enumerate(raw_lines, start=1):
         stripped = raw_line.lstrip(" ")
         indent = len(raw_line) - len(stripped)
@@ -825,8 +885,10 @@ def _parse_yaml_document(raw: str) -> Any:
 def load_ship_manifest(pkg_dir: Path) -> tuple[dict[str, Any], Path]:
     for name in ("ship.yaml", "ship.yml", "ship.json"):
         candidate = pkg_dir / name
-        if candidate.is_file():
-            raw = candidate.read_text(encoding="utf-8")
+        if candidate.is_symlink():
+            raise ValueError(f"{name} must be a regular file")
+        if candidate.exists():
+            raw = _read_regular_text(candidate)
             if candidate.suffix == ".json":
                 data = json.loads(raw, parse_constant=_reject_non_finite, parse_float=_parse_finite_float)
             else:
@@ -887,8 +949,16 @@ def compile_ship_to_pack(ship: dict[str, Any]) -> dict[str, Any]:
 
 
 def run_sea_trials(ship: dict[str, Any], work_dir: Path) -> list[dict[str, Any]]:
+    sea_trials = ship.get("sea_trials")
+    if not isinstance(sea_trials, dict):
+        raise ValueError("sea_trials must be an object")
+    commands = sea_trials.get("commands")
+    if not isinstance(commands, list):
+        raise ValueError("sea_trials.commands must be a list")
     results: list[dict[str, Any]] = []
-    for argv in ship["sea_trials"]["commands"]:
+    for argv in commands:
+        if not isinstance(argv, list) or not argv or any(not isinstance(arg, str) or not arg for arg in argv):
+            raise ValueError("each sea_trials command must be a non-empty list of non-empty strings")
         proc = subprocess.run(argv, cwd=work_dir, capture_output=True, text=True, timeout=60)
         results.append({"command": argv, "exit_code": proc.returncode})
         if proc.returncode != 0:
@@ -949,6 +1019,8 @@ def launch_ship(
     force_reason: str = "",
     keep_worktree: bool = False,
 ) -> dict[str, Any]:
+    if not str(harbor_dir).strip():
+        raise ValueError("harbor_dir must not be empty")
     if not execute:
         if packet is not None:
             raise ValueError("--packet requires --execute")
@@ -956,8 +1028,10 @@ def launch_ship(
             raise ValueError("--config requires --execute")
         if dock is not None:
             raise ValueError("--dock requires --execute")
-        if force or force_reason.strip():
+        if force:
             raise ValueError("--force requires --execute")
+        if force_reason.strip():
+            raise ValueError("--force-reason requires --execute")
         if keep_worktree:
             raise ValueError("--keep-worktree requires --execute")
     else:
@@ -975,14 +1049,13 @@ def launch_ship(
     target = Path(harbor_dir).resolve()
     ship, _ = load_ship_manifest(target)
     pack = compile_ship_to_pack(ship)
-    trials = run_sea_trials(ship, target)
 
     binding_path = target / "harbor-binding.json"
     if binding_path.is_symlink():
         raise ValueError("harbor-binding.json must be a regular file")
-    if binding_path.is_file():
+    if binding_path.exists():
         binding = json.loads(
-            binding_path.read_text(encoding="utf-8"),
+            _read_regular_text(binding_path),
             parse_constant=_reject_non_finite,
             parse_float=_parse_finite_float,
         )
@@ -1000,6 +1073,18 @@ def launch_ship(
         if unbound and not dry_run:
             raise ValueError(f"unbound engine_room roles: {', '.join(unbound)}")
 
+    effective_config: Path | None = None
+    if execute:
+        from .config import load_config
+        from .packet import load_packet
+
+        assert packet is not None
+        effective_config = Path(config_path) if config_path is not None else (target / "shipyard.toml")
+        load_config(effective_config, allow_default=False)
+        load_packet(packet)
+
+    trials = run_sea_trials(ship, target)
+
     base_result: dict[str, Any] = {
         "ok": True,
         "mode": "dry_run" if dry_run else "ready",
@@ -1013,7 +1098,8 @@ def launch_ship(
 
     from .engine import run_formula
 
-    effective_config = Path(config_path) if config_path is not None else (target / "shipyard.toml")
+    assert effective_config is not None
+    assert packet is not None
     sling_result = run_formula(
         packet,
         effective_config,

@@ -23,6 +23,7 @@ from pathlib import Path
 from typing import Any
 
 MAX_FILE_BYTES = 2 * 1024 * 1024
+MAX_ARG_PROMPT_BYTES = 120 * 1024
 COMMIT_RE = re.compile(r"^[0-9a-f]{40}$")
 RESERVED_MARKER_RE = re.compile(
     r"^\s*(BUILDER_COMMIT|OPERATOR_VERDICT|REVIEWED_COMMIT|PAID_COST_USD|PR_URL)\s*:"
@@ -83,14 +84,18 @@ def _load_prompt_payload(prompt_file: str) -> tuple[dict[str, Any], str]:
 
 
 def _git(worktree: Path, *args: str, check: bool = True) -> subprocess.CompletedProcess[str]:
-    return subprocess.run(
-        ["git", *args],
-        cwd=worktree,
-        shell=False,
-        check=check,
-        capture_output=True,
-        text=True,
-    )
+    try:
+        return subprocess.run(
+            ["git", *args],
+            cwd=worktree,
+            shell=False,
+            check=check,
+            capture_output=True,
+            text=True,
+        )
+    except (OSError, subprocess.CalledProcessError) as exc:
+        detail = getattr(exc, "stderr", "") or str(exc)
+        raise AdapterError(f"git command failed: {detail.strip()}") from exc
 
 
 def _exact_commit(value: str | None) -> bool:
@@ -151,6 +156,7 @@ def _parse_cli_output(
 ) -> tuple[str, str | None, float]:
     """Extract summary text, optional BUILDER_COMMIT, and optional PAID_COST_USD."""
     summary_text = stdout.strip()
+    marker_source = summary_text
     json_cost: float | None = None
     json_commit: str | None = None
 
@@ -165,18 +171,25 @@ def _parse_cli_output(
             raise AdapterError("CLI JSON output must be a JSON object")
         if isinstance(parsed, dict):
             text_parts = [
-                parsed[key]
+                parsed[key].strip()
                 for key in ("result", "response", "output", "text", "message", "summary")
                 if isinstance(parsed.get(key), str) and parsed[key].strip()
             ]
             if text_parts:
-                summary_text = text_parts[0].strip()
+                summary_text = text_parts[0]
+                marker_source = "\n".join(text_parts)
 
-            raw_commit = parsed.get("builder_commit") or parsed.get("commit_sha")
-            if raw_commit is not None:
-                if not isinstance(raw_commit, str) or not _exact_commit(raw_commit.strip()):
-                    raise AdapterError("CLI JSON builder_commit is malformed")
-                json_commit = raw_commit.strip()
+            commit_candidates: list[str] = []
+            for key in ("builder_commit", "commit_sha"):
+                if key in parsed and parsed[key] is not None:
+                    raw_commit = parsed[key]
+                    if not isinstance(raw_commit, str) or not _exact_commit(raw_commit.strip()):
+                        raise AdapterError(f"CLI JSON {key} is malformed")
+                    commit_candidates.append(raw_commit.strip())
+            if commit_candidates:
+                if len(set(commit_candidates)) != 1:
+                    raise AdapterError("conflicting commit fields in CLI JSON output")
+                json_commit = commit_candidates[0]
 
             cost_candidates: list[float] = []
             for key in ("paid_cost_usd", "total_cost_usd", "cost_usd"):
@@ -194,7 +207,7 @@ def _parse_cli_output(
                     raise AdapterError("conflicting cost fields in CLI JSON output")
                 json_cost = cost_candidates[0]
 
-    combined_text = summary_text + "\n" + stderr
+    combined_text = marker_source + "\n" + stderr
 
     marker_commit: str | None = None
     if _has_marker(combined_text, "BUILDER_COMMIT"):
@@ -359,7 +372,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument(
         "--mode",
         default="accept-edits",
-        help="Execution mode passed via --mode (set '' to omit).",
+        help="Execution mode passed via --mode (default: 'accept-edits'; set '' to omit).",
     )
     parser.add_argument(
         "--effort",
@@ -463,6 +476,10 @@ def run_builder(argv: list[str] | None = None) -> int:
         round_number=round_number,
         auto_commit=args.auto_commit,
     )
+    if args.prompt_delivery == "arg" and len(prompt_text.encode("utf-8")) > MAX_ARG_PROMPT_BYTES:
+        raise AdapterError(
+            "prompt exceeds argv byte limit; use --prompt-delivery stdin"
+        )
     cli_argv, stdin_text = _build_cli_argv(args, prompt_text)
 
     try:
@@ -479,6 +496,8 @@ def run_builder(argv: list[str] | None = None) -> int:
         raise AdapterError(f"agent CLI not found: {args.cli}") from exc
     except subprocess.TimeoutExpired as exc:
         raise AdapterError(f"agent CLI timed out after {args.timeout}s") from exc
+    except OSError as exc:
+        raise AdapterError(f"failed to execute agent CLI {args.cli}: {exc}") from exc
 
     if proc.returncode != 0:
         detail = (proc.stderr or proc.stdout).strip()

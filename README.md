@@ -13,7 +13,7 @@
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-34d399?style=flat-square" alt="MIT License"></a>
   <a href="pyproject.toml"><img src="https://img.shields.io/badge/python-3.12%2B-60a5fa?style=flat-square&logo=python&logoColor=white" alt="Python 3.12+"></a>
   <a href="pyproject.toml"><img src="https://img.shields.io/badge/dependencies-0-fbbf24?style=flat-square" alt="Zero External Dependencies"></a>
-  <a href="spec/schemas/"><img src="https://img.shields.io/badge/contracts-8%20JSON%20schemas-818cf8?style=flat-square" alt="8 JSON Schemas"></a>
+  <a href="spec/schemas/"><img src="https://img.shields.io/badge/contracts-11%20JSON%20schemas-818cf8?style=flat-square" alt="11 JSON Schemas"></a>
   <a href="https://futr.work"><img src="https://img.shields.io/badge/by-futr.work-111827?style=flat-square" alt="By futr.work"></a>
 </p>
 
@@ -26,7 +26,7 @@
   <a href="#the-five-hard-fail-closed-gates">Five Hard Gates</a> ·
   <a href="#pluggable-crew--advisor">Crew &amp; Advisor</a> ·
   <a href="#airgapped-radar">Radar</a> ·
-  <a href="#the-eight-public-primitives">8 Primitives</a> ·
+  <a href="#public-contract-primitives">11 Primitives</a> ·
   <a href="#cli-reference">CLI</a> ·
   <a href="#conformance-drydock--skunkworks">Conformance</a>
 </p>
@@ -96,10 +96,13 @@ Shipyard is the open runtime underneath the **futr.work** three-layer stack:
 
 ```bash
 bin/sy commission /path/to/shipbroker/examples/tugboat-pr-babysitter --dest .harbor/tugboat --json
+# Readiness check + Sea Trials (fails closed on UNBOUND roles unless --dry-run is set)
 bin/sy launch .harbor/tugboat --dry-run --json
+# Dispatch an Order through sy sling using .harbor/tugboat/shipyard.toml (default --dock local)
+bin/sy launch .harbor/tugboat --execute --packet examples/packets/sample-order.toml --json
 ```
 
-`sy commission` compiles `ship.yaml` into Shipyard's native `pack.v1.json`, initializes `.shipyard/logbook.db` with a commissioning receipt, and runs offline Sea Trials before launch. Use `--dock pr` to invoke your configured `[dock].pr_command` automatically on `OPERATOR_VERDICT: ACCEPT`, or `--dock merge` when your dock command merges accepted commits.
+`sy commission` parses `ship.yaml` / `ship.yml` with Shipyard's zero-dependency PyYAML-compatible parser (supporting wrapped multi-line scalars, block scalars, flow collections, and zero-indented block sequences while failing closed on malformed or non-finite input), compiles it into `pack.v1.json`, initializes `.shipyard/logbook.db` with a commissioning receipt, and runs offline Sea Trials. By default `sy launch` verifies bindings and Sea Trials (`mode: "ready"`, or `"dry_run"` with `--dry-run`); pass `--execute --packet <ORDER>` to execute through `sy sling` (with `--dock local` by default, or `--dock pr` / `--dock merge` when your `[dock]` commands are configured).
 
 **Attach your own VPS or Mac as a BYOB Berth to `app.futr.work` (secrets never leave your machine):**
 
@@ -256,7 +259,9 @@ For a commissioned Ship, describe the crew in the [Shipbroker package](https://g
 
 ### Configure the adapters
 
-Shipyard is completely harness- and vendor-agnostic. Point `[adapters.builder]`, `[adapters.verifier]`, and optional `[adapters.advisor]` at **any** CLI coding agent, custom wrapper script, or local model runner that reads `SY_*` environment variables:
+Shipyard is completely harness- and vendor-agnostic. Point `[adapters.builder]`, `[adapters.verifier]`, and optional `[adapters.advisor]` at **any** CLI coding agent, custom wrapper script, or local model runner that reads `SY_*` environment variables. Always use **absolute paths** because adapters execute with `cwd` set to `.shipyard/worktrees/<run_id>`.
+
+Ready-to-use, zero-dependency reference CLI adapter templates live in [`examples/adapters/`](examples/adapters/README.md) ([`agy_builder.py`](examples/adapters/agy_builder.py), [`agy_verifier.py`](examples/adapters/agy_verifier.py), and the generic CLI adapter guide):
 
 ```toml
 [yard]
@@ -270,12 +275,12 @@ enforce_zone_scope = true
 
 [adapters.builder]
 # Any coding agent CLI or wrapper script (Family A)
-command = ["python3", "adapters/builder_agent.py"]
+command = ["python3", "/path/to/shipyard/examples/adapters/agy_builder.py", "--auto-commit"]
 family = "family-a"
 
 [adapters.verifier]
 # Independent read-only surveyor from a different model family (Family B != A)
-command = ["python3", "adapters/verifier_agent.py"]
+command = ["python3", "/path/to/shipyard/examples/adapters/agy_verifier.py"]
 family = "family-b"
 
 [adapters.advisor]
@@ -283,11 +288,11 @@ family = "family-b"
 # Runs outside the worktree (cwd = run_dir) and fails closed if the worktree changes.
 name = "strategist"
 family = "family-c"
-command = ["python3", "adapters/advisor_agent.py"]
+command = ["python3", "/path/to/adapters/advisor_agent.py"]
 timeout_s = 300
 
 [dock]
-pr_command = ["python3", "adapters/open_pr.py"]
+pr_command = ["python3", "/path/to/adapters/open_pr.py"]
 merge_command = []
 ```
 
@@ -312,7 +317,7 @@ bin/sy radar scan \
 
 ---
 
-## The Eight Public Primitives
+## Public Contract Primitives
 
 The standard stays intentionally small. Every primitive maps directly to one JSON Schema in [`spec/schemas/`](spec/schemas/) beside a validated example in [`examples/`](examples/):
 
@@ -328,6 +333,7 @@ The standard stays intentionally small. Every primitive maps directly to one JSO
 | 8 | `projection.v1` | Read-only Bridge snapshot with zero mutation authority | [`projection.v1.schema.json`](spec/schemas/projection.v1.schema.json) | [`projection.json`](examples/projection.json) |
 | 9 | `wake.v1` | Finished voyages envelope for the Bridge (`sy projection wake`) | [`wake.v1.schema.json`](spec/schemas/wake.v1.schema.json) | [`wake.json`](examples/wake.json) |
 | 10 | `course.v1` | In-flight voyages envelope for the Bridge (`sy projection course`) | [`course.v1.schema.json`](spec/schemas/course.v1.schema.json) | [`course.json`](examples/course.json) |
+| 11 | `comms.v1` | Structured crew communication, gate decisions, and all-stop records | [`comms.v1.schema.json`](spec/schemas/comms.v1.schema.json) | [`comms.json`](examples/comms.json) |
 
 ---
 
@@ -339,18 +345,17 @@ Run via `./bin/sy` (zero install) or `sy` (after `pip install -e .`):
 |---|---|
 | `sy init [--config PATH] [--force]` | Scaffold `shipyard.toml` and initialize `.shipyard/` state. |
 | `sy check --packet FILE [--config PATH] [--json]` | Run Material Readiness, WIP cap, and family checks without executing adapters. |
-| `sy sling --packet FILE [--dock local\|pr\|merge] [--dry-run] [--keep-worktree] [--json]` | Execute the closed-loop Formula (alias: `sy run`). Supports `--force --force-reason "..."` with full audit logging. |
+| `sy sling --packet FILE [--config PATH] [--dock local\|pr\|merge] [--dry-run] [--force --force-reason TEXT] [--keep-worktree] [--json]` | Execute the closed-loop Formula (alias: `sy run`) with fail-closed gates and audited `--force` overrides. |
 | `sy status [--limit N] [--config PATH] [--json]` | Emit current Yard status and latest `projection.v1` Bridge snapshot. |
+| `sy projection export\|radar\|wake\|course [--limit N] [--json]` | Export read-only Bridge projection, Radar, Wake, or Course documents. |
 | `sy radar scan --feed URI_OR_PATH --inventory FILE [--emit-orders-dir DIR] [--allow-remote] [--json]` | Match bounded JSON/Atom/RSS feeds against inventory; emit Tier 1–2 Orders or Tier 3 Drydock briefs. |
-| `sy commission PATH [--dest DIR] [--json]` | Compile a Shipbroker `ship.yaml` package into `pack.v1.json`, initialize Logbook, and verify Sea Trials. |
-| `sy launch DIR [--dry-run] [--json]` | Launch a commissioned Ship package inside an isolated Berth. |
+| `sy commission PACKAGE [--dest DIR] [--force] [--json]` | Validate a Shipbroker `ship.v1` package (`ship.yaml`/`ship.yml`/`ship.json`), rerun Sea Trials, compile `pack.v1.json`, and record a Logbook receipt. |
+| `sy launch HARBOR_DIR [--dry-run] [--execute --packet FILE [--config PATH] [--dock local\|pr\|merge] [--force --force-reason TEXT] [--keep-worktree]] [--json]` | Verify a commissioned Harbor (`ready` / `--dry-run`), or pass `--execute --packet FILE` to dispatch the Order through `sy sling` (defaults to `<HARBOR_DIR>/shipyard.toml` and `--dock local`). |
 | `sy berth join --harbor-url URL --berth-id ID --berth-name NAME --token TOKEN [--once]` | Attach a local VPS or workstation to Managed Harbor (`app.futr.work`) as a BYOB Berth with local-only secrets and multi-port Logbook sync. |
 | `sy logbook list [--scope S] [--kind K] [--limit N] [--json]` | List admitted Logbook entries (`fact`, `receipt`, `lesson`, `quarantine`). |
 | `sy logbook search QUERY [--scope S] [--limit N] [--json]` | Search Logbook entries using SQLite FTS/token lookup. |
 | `sy logbook stats [--json]` | Show Logbook counts by kind and scope. |
 | `sy logbook commit --scope S --kind K --idempotency-key KEY --content TEXT [--json]` | Idempotently commit a structured fact, receipt, lesson, or quarantine record. |
-| `sy commission PACKAGE [--dest DIR] [--force] [--json]` | Commission a Shipbroker `ship.v1` package into a Harbor: check its sections, rerun its sea trials, and compile it into a `pack.v1`. |
-| `sy launch HARBOR_DIR [--dry-run] [--json]` | Launch a commissioned Harbor. |
 
 ---
 
@@ -361,8 +366,9 @@ Run via `./bin/sy` (zero install) or `sy` (after `pip install -e .`):
 A Ship crosses from one layer to the other with two commands:
 
 ```bash
-sy commission path/to/ship-package --dest .harbors/my-ship   # check ship.v1, rerun sea trials, compile pack.v1
-sy launch .harbors/my-ship
+sy commission path/to/ship-package --dest .harbor/my-ship        # check ship.v1, rerun sea trials, compile pack.v1
+sy launch .harbor/my-ship                                        # verify readiness, bindings, and sea trials
+sy launch .harbor/my-ship --execute --packet order.toml          # dispatch the Order through sy sling (--dock local default)
 ```
 
 Shipbroker never runs a Ship, and Shipyard never defines one; `pack.v1` is the contract between them.
@@ -398,9 +404,9 @@ The CI workflow lives in [`.github/workflows/ci.yml`](.github/workflows/ci.yml);
 | | [`guide/02-four-layer-memory-and-honest-benchmarks.md`](guide/02-four-layer-memory-and-honest-benchmarks.md) | Four-layer Logbook design, admission control, and retrieval hygiene. |
 | | [`guide/03-drydock-and-skunkworks.md`](guide/03-drydock-and-skunkworks.md) | Canary promotion, shallow forks, and competing engine benchmarks. |
 | | [`guide/04-constraint-management-and-real-shipyard-ops.md`](guide/04-constraint-management-and-real-shipyard-ops.md) | Naval constraint management translated to multi-agent engineering. |
-| **Contracts** | [`spec/overview.md`](spec/overview.md) | How the eight JSON schemas compose end-to-end. |
+| **Contracts** | [`spec/overview.md`](spec/overview.md) | How the eleven JSON schemas compose end-to-end. |
 | **Ship packaging** | [`futr-work/shipbroker`](https://github.com/futr-work/shipbroker) | The `ship.v1` standard, vessel taxonomy, classification, and registry that `sy commission` consumes. |
-| **Examples** | [`examples/`](examples/) | Validated schema fixtures, `shipyard.toml`, sample Orders, Packs, and Radar feeds. |
+| **Examples** | [`examples/`](examples/) | Validated schema fixtures, `shipyard.toml`, sample Orders, Packs, Radar feeds, and zero-dep CLI adapter templates in [`examples/adapters/`](examples/adapters/README.md). |
 | **Agent Index** | [`llms.txt`](llms.txt) & [`AGENTS.md`](AGENTS.md) | Compact entrypoint and contributor rules for coding agents. |
 | **Skunkworks** | [`skunkworks/README.md`](skunkworks/README.md) | Experimental engines, pluggable Berths, and Bridge renderers competing against the Conformance Suite. |
 

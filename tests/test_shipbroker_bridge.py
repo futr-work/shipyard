@@ -12,6 +12,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from conformance import run_conformance
+from shipyard import broker
 from shipyard.cli import main as sy_main
 
 
@@ -867,6 +868,88 @@ merge_command = []
         self.assertEqual(sling["forced_overrides"][0]["reason"], "urgent maintenance")
         self.assertEqual(sling["forced_overrides"][0]["wip_count"], 0)
         self.assertTrue((self.root / ".shipyard" / "worktrees" / sling["run_id"]).is_dir())
+
+    def test_yaml_eof_keep_chomp_adjacent_flow_escaped_newline_and_exp_floats(self) -> None:
+        self.assertEqual(broker._parse_yaml_document("a: |+\n  hi\n"), {"a": "hi\n"})
+        self.assertEqual(broker._parse_yaml_document("a: >+\n  hi\n"), {"a": "hi\n"})
+        self.assertEqual(broker._parse_yaml_document("a: |+\n  hi\n\n"), {"a": "hi\n\n"})
+        self.assertEqual(broker._parse_yaml_document("a: |+\n"), {"a": ""})
+        self.assertEqual(
+            broker._parse_yaml_document('a: [\n  "hello\\\n  world"\n]\n'),
+            {"a": ["helloworld"]},
+        )
+        self.assertEqual(
+            broker._parse_yaml_document('a: [\n  "hello\\\n  "\n]\n'),
+            {"a": ["hello"]},
+        )
+        self.assertEqual(broker._parse_yaml_document("a: 1e3\n"), {"a": 1000.0})
+
+        for bad in (
+            "a: [[1, 2] [3, 4]]\n",
+            "a: [{x: 1} {y: 2}]\n",
+            "a: [1, 2}\n",
+            "a: 1e500\n",
+            "a: [x, 1e500]\n",
+        ):
+            with self.subTest(bad=bad):
+                with self.assertRaises(ValueError):
+                    broker._parse_yaml_document(bad)
+
+    def test_launch_binding_config_and_packet_fail_before_sea_trials(self) -> None:
+        harbor = self.commission_sample_ship(
+            sea_trial_cmd=[
+                sys.executable,
+                "-c",
+                "from pathlib import Path; Path('trial_ran.txt').write_text('ran\\n', encoding='utf-8')",
+            ]
+        )
+        sentinel = harbor / "trial_ran.txt"
+        if sentinel.exists():
+            sentinel.unlink()
+
+        binding_path = harbor / "harbor-binding.json"
+        binding_path.write_text(
+            json.dumps({"engine_bindings": {"builder": {"provider": "UNBOUND"}}}),
+            encoding="utf-8",
+        )
+        unbound = self.run_sy("launch", str(harbor), "--json")
+        self.assertEqual(unbound.returncode, 1)
+        self.assertIn("unbound engine_room roles", json.loads(unbound.stdout)["error"])
+        self.assertFalse(sentinel.exists())
+        binding_path.unlink()
+
+        missing_pkt = self.run_sy(
+            "launch", str(harbor), "--execute", "--packet", str(self.root / "missing.toml"), "--json"
+        )
+        self.assertEqual(missing_pkt.returncode, 1)
+        self.assertFalse(sentinel.exists())
+
+        order = self.write_packet()
+        missing_cfg = self.run_sy(
+            "launch",
+            str(harbor),
+            "--execute",
+            "--packet",
+            str(order),
+            "--config",
+            str(self.root / "missing.toml"),
+            "--json",
+        )
+        self.assertEqual(missing_cfg.returncode, 1)
+        self.assertIn("configuration not found", json.loads(missing_cfg.stdout)["error"])
+        self.assertFalse(sentinel.exists())
+
+        empty_dir = self.run_sy("launch", "   ", "--json")
+        self.assertEqual(empty_dir.returncode, 1)
+        self.assertIn("harbor_dir must not be empty", json.loads(empty_dir.stdout)["error"])
+
+        real_manifest = harbor / "real-ship.yaml"
+        (harbor / "ship.yaml").rename(real_manifest)
+        (harbor / "ship.yaml").symlink_to(real_manifest)
+        symlink_proc = self.run_sy("launch", str(harbor), "--dry-run", "--json")
+        self.assertEqual(symlink_proc.returncode, 1)
+        self.assertIn("regular file", json.loads(symlink_proc.stdout)["error"])
+        self.assertFalse(sentinel.exists())
 
 
 if __name__ == "__main__":
