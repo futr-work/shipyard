@@ -36,13 +36,66 @@ class RunError(Exception):
     """Expected fail-closed Formula error."""
 
 
+def _apply_git_filter_disable_env(root: Path, env: dict[str, str]) -> None:
+    cfg_res = subprocess.run(
+        [
+            "git",
+            "-c",
+            "core.fsmonitor=false",
+            "-c",
+            "core.hooksPath=/dev/null",
+            "config",
+            "--name-only",
+            "--get-regexp",
+            r"^filter\.",
+        ],
+        cwd=root,
+        env=env,
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+    keys = sorted({line.strip() for line in cfg_res.stdout.splitlines() if line.strip()})
+    if not keys:
+        return
+    # Use GIT_CONFIG_COUNT/KEY/VALUE so subsection names containing '=' cannot bypass '-c key=val'.
+    env["GIT_CONFIG_COUNT"] = str(len(keys))
+    for idx, key in enumerate(keys):
+        env[f"GIT_CONFIG_KEY_{idx}"] = key
+        env[f"GIT_CONFIG_VALUE_{idx}"] = "false" if key.endswith(".required") else ""
+
+
 def git(
     root: Path, *args: str, check: bool = True
 ) -> subprocess.CompletedProcess[str]:
-    """Run git without a shell in the selected checkout."""
+    """Run git without a shell in the selected checkout, hardened against repo-config command execution."""
+    env = os.environ.copy()
+    env["GIT_CONFIG_NOSYSTEM"] = "1"
+    env["GIT_CONFIG_GLOBAL"] = "/dev/null"
+    env.pop("GIT_CONFIG_COUNT", None)
+    if not args or args[0] != "config":
+        _apply_git_filter_disable_env(root, env)
     return subprocess.run(
-        ["git", *args],
+        [
+            "git",
+            "-c",
+            "core.fsmonitor=false",
+            "-c",
+            "core.hooksPath=/dev/null",
+            "-c",
+            "diff.external=",
+            "-c",
+            "core.attributesfile=/dev/null",
+            "-c",
+            "core.pager=cat",
+            "-c",
+            "commit.gpgSign=false",
+            "-c",
+            "gpg.program=/bin/false",
+            *args,
+        ],
         cwd=root,
+        env=env,
         check=check,
         capture_output=True,
         text=True,
@@ -254,6 +307,7 @@ def run_formula(
     force_reason: str = "",
     keep_worktree: bool = False,
     config_allow_default: bool = True,
+    deny_paths: list[str] | None = None,
 ) -> dict[str, Any]:
     """Execute a bounded builder/verifier voyage and optional dock."""
     if dock not in {"local", "pr", "merge"}:
@@ -396,7 +450,10 @@ def run_formula(
                 raise RunError("builder_commit mismatch")
 
             diff_path = run_dir / f"diff-{round_number}.patch"
-            diff_path.write_text(git(worktree, "diff", f"{base_sha}..{head}").stdout, encoding="utf-8")
+            diff_path.write_text(
+                git(worktree, "diff", "--no-ext-diff", "--no-textconv", f"{base_sha}..{head}").stdout,
+                encoding="utf-8",
+            )
             outfit_failure = _run_pre_outfit(packet, worktree, round_number, wrap=_wrap(berth, handle, run_dir))
             if outfit_failure:
                 feedback = "PRE_OUTFIT FAILED:\n" + outfit_failure
@@ -405,7 +462,26 @@ def run_formula(
                     continue
                 break
 
-            changed = git(worktree, "diff", "--name-only", f"{base_sha}..{head}").stdout.splitlines()
+            changed = git(
+                worktree,
+                "-c",
+                "core.quotepath=false",
+                "diff",
+                "--no-ext-diff",
+                "--no-textconv",
+                "--no-renames",
+                "--name-only",
+                f"{base_sha}..{head}",
+            ).stdout.splitlines()
+            if deny_paths:
+                from .broker import _path_matches_deny
+
+                for changed_file in changed:
+                    for dp in deny_paths:
+                        if _path_matches_deny(changed_file, dp):
+                            raise RunError(
+                                f"deny_paths_violation: changed file {changed_file!r} matches rudder.deny_paths ({dp!r})"
+                            )
             diff_file = diff_path
             if config["gates"]["enforce_zone_scope"] and not zone_scope_ok(
                 changed, packet["target_files"], False

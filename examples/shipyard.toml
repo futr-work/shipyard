@@ -11,15 +11,16 @@ zone_paths = []
 
 [adapters.builder]
 # Replace with a local executable that accepts SY_* environment variables.
+# See examples/adapters/README.md for zero-dependency reference CLI adapters.
 # Use ABSOLUTE paths: adapters run with cwd set to the run worktree, so a relative script path will not be found.
 # Adapters get a scrubbed environment; list extra variable names to pass through with env_allow = ["MY_API_KEY"].
-command = ["python3", "builder.py"]
-family = "builder"
+command = ["python3", "/path/to/shipyard/examples/adapters/agy_builder.py", "--model", "gemini-4-neon-high", "--auto-commit"]
+family = "gemini"
 
 [adapters.verifier]
-# Replace with an independent local executable.
-command = ["python3", "verifier.py"]
-family = "verifier"
+# Replace with an independent local executable from a different model family.
+command = ["python3", "/path/to/shipyard/examples/adapters/agy_verifier.py", "--model", "claude-opus-5-5-high"]
+family = "anthropic"
 
 [adapters.advisor]
 # Optional revision-only strategist. Leave command empty to disable it.
