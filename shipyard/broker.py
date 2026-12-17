@@ -27,8 +27,9 @@ _VALID_SHIP_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
 _SECRET_OUTPUT_RE = re.compile(
     r"(?:ghp_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|AKIA[0-9A-Z]{16}|sk-[A-Za-z0-9_-]{16,}|-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----)"
 )
-_CTRL_CHAR_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
+_CTRL_CHAR_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f\u2028\u2029]")
 _NON_ASCII_WS_RE = re.compile(r"[\u0085\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]")
+_INVISIBLE_KEY_RE = re.compile(r"[\u200b-\u200f\u202a-\u202e\u2060-\u206f\ufeff]")
 
 _NON_FINITE_RE = re.compile(r"^[+-]?(?:\.inf|\.nan)$", re.IGNORECASE)
 _BLOCK_SCALAR_HEADER_RE = re.compile(r"^([|>])(?:([+-])([1-9])?|([1-9])([+-])?)?$")
@@ -458,6 +459,8 @@ def _split_mapping_key(text: str) -> tuple[str, str] | None:
                 return None
             if _NON_ASCII_WS_RE.search(key):
                 raise ValueError(f"non-ASCII whitespace is not allowed in plain YAML key: {key!r}")
+            if _INVISIBLE_KEY_RE.search(key):
+                raise ValueError(f"invisible or bidi characters are not allowed in plain YAML key: {key!r}")
             if key == "<<":
                 raise ValueError("YAML merge keys ('<<') are not supported")
             if key[0] in ("&", "*", "!"):
@@ -939,8 +942,10 @@ def _parse_yaml(
 def _parse_yaml_document(raw: str) -> Any:
     if raw.startswith("\ufeff"):
         raw = raw[1:]
+    if "\ufeff" in raw:
+        raise ValueError("embedded BOM (U+FEFF) is not allowed in YAML")
     if _CTRL_CHAR_RE.search(raw):
-        raise ValueError("control characters (including NUL) are not allowed in YAML")
+        raise ValueError("control characters (including NUL, C1, and line/paragraph separators) are not allowed in YAML")
     parsed: list[tuple[int, str]] = []
     normalized = raw.replace("\r\n", "\n").replace("\r", "\n")
     if normalized.endswith("\n"):
@@ -1034,6 +1039,8 @@ def compile_ship_to_pack(ship: dict[str, Any]) -> dict[str, Any]:
         scope = slot.get("scope", "")
         if not isinstance(scope, str):
             raise ValueError("rigging.secret_slots.scope must be a string")
+        if "required" in slot and not isinstance(slot["required"], bool):
+            raise ValueError("rigging.secret_slots.required must be a boolean")
         accounts.append({"slot": slot["name"], "scope": scope})
     if "offline_workload" in ship:
         validate_offline_workload(ship["offline_workload"])
@@ -1087,18 +1094,28 @@ def commission_ship(package_dir: str | Path, dest: str | Path | None = None, for
     src = Path(package_dir).resolve()
     ship, manifest_path = load_ship_manifest(src)
     pack = compile_ship_to_pack(ship)
-    if (src / "shipyard.toml").exists() or (src / "shipyard.toml").is_symlink():
-        raise ValueError("ship package must not bundle shipyard.toml (operator owns runtime configuration)")
+    for forbidden_name in ("shipyard.toml", "harbor-binding.json", ".shipyard"):
+        candidate = src / forbidden_name
+        if candidate.exists() or candidate.is_symlink():
+            raise ValueError(
+                f"ship package must not bundle {forbidden_name} (operator owns runtime configuration)"
+            )
     trials = run_sea_trials(ship, src)
 
     ship_id = _validate_ship_id(pack["id"])
     if dest is not None:
         target = Path(dest).resolve()
+        if target == src or target in src.parents:
+            raise ValueError(f"refusing to commission into source package or ancestor directory: {target}")
+        if src in target.parents:
+            raise ValueError(f"refusing to commission into a subdirectory of source package: {target}")
     else:
         harbor_root = (Path.cwd() / ".harbor").resolve()
         target = (harbor_root / ship_id).resolve()
         if harbor_root not in target.parents:
             raise ValueError(f"refusing to commission outside .harbor root: {target}")
+        if target == src or target in src.parents or src in target.parents:
+            raise ValueError(f"refusing to commission overlapping source package: {target}")
     if target.exists() and not force:
         raise ValueError(f"refusing to overwrite existing harbor directory: {target}")
     if target.exists():
@@ -1142,6 +1159,20 @@ def _normalize_rel_path(raw: str) -> str:
     return "" if norm == "." else norm
 
 
+def _validate_deny_paths(raw_deny_paths: Any) -> list[str]:
+    if not isinstance(raw_deny_paths, list):
+        raise ValueError("rudder.deny_paths must be a list")
+    validated: list[str] = []
+    for entry in raw_deny_paths:
+        if not isinstance(entry, str):
+            raise ValueError(f"rudder.deny_paths entries must be strings, got {type(entry).__name__}")
+        norm = _normalize_rel_path(entry).rstrip("/")
+        if not norm:
+            raise ValueError(f"rudder.deny_paths entry is empty or degenerate: {entry!r}")
+        validated.append(entry)
+    return validated
+
+
 def _path_matches_deny(target_file: str, deny_entry: str) -> bool:
     tf = _normalize_rel_path(target_file)
     dp = _normalize_rel_path(deny_entry).rstrip("/")
@@ -1150,8 +1181,24 @@ def _path_matches_deny(target_file: str, deny_entry: str) -> bool:
     if tf == dp or tf.startswith(dp + "/") or posixpath.basename(tf) == dp:
         return True
     if any(ch in dp for ch in "*?["):
-        if fnmatch.fnmatchcase(tf, dp) or fnmatch.fnmatchcase(posixpath.basename(tf), dp):
-            return True
+        candidates = [dp]
+        sub = dp
+        while sub.startswith("**/"):
+            sub = sub[3:]
+            if sub:
+                candidates.append(sub)
+        collapsed = dp
+        while "/**/" in collapsed:
+            collapsed = collapsed.replace("/**/", "/")
+            candidates.append(collapsed)
+        for pat in candidates:
+            if (
+                tf == pat
+                or tf.startswith(pat + "/")
+                or fnmatch.fnmatchcase(tf, pat)
+                or fnmatch.fnmatchcase(posixpath.basename(tf), pat)
+            ):
+                return True
     return False
 
 
@@ -1163,41 +1210,56 @@ def _enforce_ship_execution_policies(
     loaded_packet: dict[str, Any],
     loaded_config: dict[str, Any],
     binding: dict[str, Any] | None,
-) -> None:
+) -> list[str]:
     # 1. bridge.approval_gates
     bridge = ship.get("bridge") if isinstance(ship.get("bridge"), dict) else {}
     gates = bridge.get("approval_gates", [])
     if not isinstance(gates, list):
         raise ValueError("bridge.approval_gates must be a list")
-    dock_action = "pr.merge" if effective_dock == "merge" else ("pr.create" if effective_dock == "pr" else "")
-    if dock_action and not dry_run:
+    required_actions: tuple[str, ...] = (
+        ("pr.create", "pr.merge")
+        if effective_dock == "merge"
+        else (("pr.create",) if effective_dock == "pr" else ())
+    )
+    if required_actions and not dry_run:
         for gate in gates:
             if not isinstance(gate, dict):
                 raise ValueError("bridge.approval_gates entries must be objects")
-            if gate.get("action") == dock_action:
-                mode = str(gate.get("mode", "")).strip().lower()
-                if mode != "auto":
-                    raise ValueError(
-                        f"bridge.approval_gates requires {mode or 'approval'} for {dock_action}; refusing --dock {effective_dock}"
-                    )
+            raw_action = gate.get("action")
+            if not isinstance(raw_action, str) or not raw_action.strip():
+                raise ValueError("bridge.approval_gates action must be a non-empty string")
+            norm_action = raw_action.strip().lower()
+            for req in required_actions:
+                matched = norm_action == req or (
+                    any(ch in norm_action for ch in "*?[") and fnmatch.fnmatchcase(req, norm_action)
+                )
+                if matched:
+                    mode = str(gate.get("mode", "")).strip().lower()
+                    if mode != "auto":
+                        raise ValueError(
+                            f"bridge.approval_gates requires {mode or 'approval'} for {req}; refusing --dock {effective_dock}"
+                        )
 
     # 2. rudder.deny_paths
     rudder = ship.get("rudder") if isinstance(ship.get("rudder"), dict) else {}
-    deny_paths = rudder.get("deny_paths", [])
-    if not isinstance(deny_paths, list):
-        raise ValueError("rudder.deny_paths must be a list")
+    deny_paths = _validate_deny_paths(rudder.get("deny_paths", []))
     target_files = loaded_packet.get("target_files") or []
     for tf in target_files:
         if not isinstance(tf, str):
             continue
         for dp in deny_paths:
-            if isinstance(dp, str) and _path_matches_deny(tf, dp):
+            if _path_matches_deny(tf, dp):
                 raise ValueError(f"packet target_files entry {tf!r} violates rudder.deny_paths ({dp!r})")
 
     # 3. rigging.secret_slots (required slots must be explicitly bound when executing live)
     rigging = ship.get("rigging") if isinstance(ship.get("rigging"), dict) else {}
     secret_slots = rigging.get("secret_slots", [])
-    if not dry_run and isinstance(secret_slots, list):
+    if not isinstance(secret_slots, list):
+        raise ValueError("rigging.secret_slots must be a list")
+    for s in secret_slots:
+        if isinstance(s, dict) and "required" in s and not isinstance(s["required"], bool):
+            raise ValueError("rigging.secret_slots.required must be a boolean")
+    if not dry_run:
         required_slots = [
             s["name"] for s in secret_slots
             if isinstance(s, dict) and s.get("required") is True and isinstance(s.get("name"), str)
@@ -1224,6 +1286,7 @@ def _enforce_ship_execution_policies(
                     missing_slots.append(slot_name)
             if missing_slots:
                 raise ValueError(f"unbound required secret_slots: {', '.join(missing_slots)}")
+    return deny_paths
 
 
 def launch_ship(
@@ -1306,6 +1369,7 @@ def launch_ship(
         )
 
     effective_config: Path | None = None
+    deny_paths: list[str] = []
     if execute:
         from .config import load_config
         from .packet import load_packet
@@ -1315,7 +1379,7 @@ def launch_ship(
         loaded_config = load_config(effective_config, allow_default=False)
         loaded_packet_raw = load_packet(packet)
         loaded_packet = loaded_packet_raw[0] if isinstance(loaded_packet_raw, tuple) else loaded_packet_raw
-        _enforce_ship_execution_policies(
+        deny_paths = _enforce_ship_execution_policies(
             ship,
             effective_dock=effective_dock,
             dry_run=dry_run,
@@ -1350,6 +1414,7 @@ def launch_ship(
         force_reason=force_reason,
         keep_worktree=keep_worktree,
         config_allow_default=False,
+        deny_paths=deny_paths,
     )
     return {
         **base_result,

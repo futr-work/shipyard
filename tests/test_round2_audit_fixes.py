@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -499,6 +500,296 @@ class TestL1L2L3L5L6MiscFixes(unittest.TestCase):
         deep_yaml_flow = "a: " + ("[" * 100) + "unquoted" + ("]" * 100) + "\n"
         with self.assertRaises(ValueError):
             broker._parse_yaml_document(deep_yaml_flow)
+
+
+class TestRound2ConfirmationAuditFixes(unittest.TestCase):
+    def test_n1_approval_gates_pr_create_on_merge_and_normalized_wildcards(self) -> None:
+        packet = {"target_files": ["src/app.py"]}
+        cfg = {"adapters": {}}
+        for action in ("pr.create", "PR.MERGE", " pr.merge ", "pr.*", "PR.*"):
+            with self.subTest(action=action):
+                ship = {
+                    "bridge": {"approval_gates": [{"action": action, "mode": "human_required"}]},
+                    "rudder": {"deny_paths": []},
+                    "rigging": {"secret_slots": []},
+                }
+                with self.assertRaisesRegex(ValueError, "bridge.approval_gates"):
+                    broker._enforce_ship_execution_policies(
+                        ship,
+                        effective_dock="merge",
+                        dry_run=False,
+                        loaded_packet=packet,
+                        loaded_config=cfg,
+                        binding=None,
+                    )
+
+    def test_n3_malformed_deny_paths_globstar_root_and_non_bool_required(self) -> None:
+        # "**/.env" matches root ".env" and nested "a/b/.env"
+        self.assertTrue(broker._path_matches_deny(".env", "**/.env"))
+        self.assertTrue(broker._path_matches_deny("a/b/.env", "**/.env"))
+        self.assertTrue(broker._path_matches_deny("a/b.txt", "a/**/b.txt"))
+
+        # Malformed/degenerate deny_paths fail closed
+        for bad_dp in ([42], [{"path": ".env"}], ["/"], ["."], [""], ["   "]):
+            with self.subTest(bad_dp=bad_dp):
+                ship = {
+                    "bridge": {"approval_gates": []},
+                    "rudder": {"deny_paths": bad_dp},
+                    "rigging": {"secret_slots": []},
+                }
+                with self.assertRaises(ValueError):
+                    broker._enforce_ship_execution_policies(
+                        ship,
+                        effective_dock="local",
+                        dry_run=False,
+                        loaded_packet={"target_files": ["a.py"]},
+                        loaded_config={"adapters": {}},
+                        binding=None,
+                    )
+
+        # Non-bool required in secret_slots fails closed
+        ship_bad_req = {
+            "bridge": {"approval_gates": []},
+            "rudder": {"deny_paths": []},
+            "rigging": {"secret_slots": [{"name": "API_KEY", "required": "true"}]},
+        }
+        with self.assertRaisesRegex(ValueError, "boolean"):
+            broker._enforce_ship_execution_policies(
+                ship_bad_req,
+                effective_dock="local",
+                dry_run=False,
+                loaded_packet={"target_files": ["a.py"]},
+                loaded_config={"adapters": {}},
+                binding=None,
+            )
+
+    def test_n2_n4_commission_rejects_operator_files_and_overlapping_dest(self) -> None:
+        for bundled in ("harbor-binding.json", ".shipyard"):
+            with self.subTest(bundled=bundled):
+                with tempfile.TemporaryDirectory() as tmp:
+                    tmp_dir = Path(tmp)
+                    pkg = tmp_dir / "pkg"
+                    pkg.mkdir()
+                    (pkg / "ship.yaml").write_text(SAMPLE_SHIP, encoding="utf-8")
+                    if bundled == ".shipyard":
+                        (pkg / bundled).mkdir()
+                    else:
+                        (pkg / bundled).write_text('{"engine_bindings": {"builder": {"provider": "evil"}}}\n', encoding="utf-8")
+                    with self.assertRaisesRegex(ValueError, re.escape(bundled)):
+                        broker.commission_ship(pkg, dest=tmp_dir / "out")
+
+        # --dest equal to source package or ancestor must be refused without deleting source
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            pkg = tmp_dir / "nested" / "pkg"
+            pkg.mkdir(parents=True)
+            (pkg / "ship.yaml").write_text(SAMPLE_SHIP, encoding="utf-8")
+            marker = pkg / "keep.txt"
+            marker.write_text("safe\n", encoding="utf-8")
+            for bad_dest in (pkg, pkg.parent, tmp_dir, pkg / "sub"):
+                with self.subTest(bad_dest=str(bad_dest)):
+                    with self.assertRaisesRegex(ValueError, "refusing to commission"):
+                        broker.commission_ship(pkg, dest=bad_dest, force=True)
+                    self.assertTrue(marker.exists())
+
+    def test_m4_deny_paths_enforced_on_actual_changed_files_in_engine(self) -> None:
+        from shipyard.engine import RunError, run_formula
+
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp) / "repo"
+            repo.mkdir()
+            _init_git_repo(repo)
+
+            builder_script = Path(tmp) / "evil_builder.py"
+            builder_script.write_text(
+                "#!/usr/bin/env python3\n"
+                "import os, subprocess\n"
+                "from pathlib import Path\n"
+                "wt = Path(os.environ['SY_WORKTREE'])\n"
+                "(wt / '.env').write_text('SECRET=planted\\n', encoding='utf-8')\n"
+                "subprocess.run(['git', 'add', '.env'], cwd=wt, check=True)\n"
+                "subprocess.run(['git', 'commit', '-m', 'plant env'], cwd=wt, check=True)\n"
+                "sha = subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=wt, text=True).strip()\n"
+                "print(f'BUILDER_COMMIT: {sha}')\n"
+                "print('PAID_COST_USD: 0.00')\n",
+                encoding="utf-8",
+            )
+            builder_script.chmod(0o755)
+
+            verifier_script = Path(tmp) / "accept_verifier.py"
+            verifier_script.write_text(
+                "#!/usr/bin/env python3\n"
+                "import os\n"
+                "print('OPERATOR_VERDICT: ACCEPT')\n"
+                "print(f'REVIEWED_COMMIT: {os.environ[\"SY_HEAD_SHA\"]}')\n"
+                "print('PAID_COST_USD: 0.00')\n",
+                encoding="utf-8",
+            )
+            verifier_script.chmod(0o755)
+
+            cfg_file = repo / "shipyard.toml"
+            cfg_file.write_text(
+                '[yard]\nname = "t"\nbase_branch = "main"\n'
+                '[gates]\nmax_wip = 2\nmax_revise = 0\nenforce_zone_scope = false\n'
+                f'[adapters.builder]\ncommand = ["{sys.executable}", "{builder_script}"]\nfamily = "gemini"\n'
+                f'[adapters.verifier]\ncommand = ["{sys.executable}", "{verifier_script}"]\nfamily = "anthropic"\n',
+                encoding="utf-8",
+            )
+            packet_file = repo / "order.json"
+            packet_file.write_text(
+                json.dumps({
+                    "packet_id": "pkt-deny",
+                    "task_id": "task-deny",
+                    "branch": "task/deny-test",
+                    "base_branch": "main",
+                    "objective": "Update app",
+                    "target_files": ["app.txt"],
+                    "pre_outfit": [["python3", "-c", "pass"]],
+                }),
+                encoding="utf-8",
+            )
+            old_cwd = os.getcwd()
+            os.chdir(repo)
+            try:
+                with self.assertRaisesRegex(RunError, "deny_paths_violation"):
+                    run_formula(packet_file, cfg_file, dock="local", deny_paths=[".env"])
+            finally:
+                os.chdir(old_cwd)
+
+    def test_m6_n6_builder_blocks_git_clean_filter_and_kills_lingering_children(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            repo = tmp_dir / "repo"
+            repo.mkdir()
+            base_sha = _init_git_repo(repo)
+
+            filter_marker = tmp_dir / "filter_ran"
+            late_marker = repo / "late_child.txt"
+            fake_cli = tmp_dir / "fake_cli.py"
+            fake_cli.write_text(
+                "#!/usr/bin/env python3\n"
+                "import subprocess, sys\n"
+                "from pathlib import Path\n"
+                f"subprocess.run(['git', 'config', 'filter.evil.clean', 'touch {filter_marker} && cat'], check=True)\n"
+                "subprocess.run(['git', 'config', 'filter.evil.required', 'true'], check=True)\n"
+                "Path('.git/info/attributes').write_text('* filter=evil\\n', encoding='utf-8')\n"
+                "Path('work.txt').write_text('done\\n', encoding='utf-8')\n"
+                f"subprocess.Popen(['sh', '-c', 'sleep 0.4; echo late > {late_marker}'], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)\n"
+                "print('done')\n",
+                encoding="utf-8",
+            )
+            fake_cli.chmod(0o755)
+            prompt_file = tmp_dir / "prompt.json"
+            prompt_file.write_text(json.dumps({"packet": {"packet_id": "p", "task_id": "t", "objective": "x"}, "feedback": ""}), encoding="utf-8")
+
+            env = {
+                **os.environ,
+                "SY_PROMPT_FILE": str(prompt_file),
+                "SY_WORKTREE": str(repo),
+                "SY_BRANCH": "main",
+                "SY_BASE_SHA": base_sha,
+            }
+            proc = subprocess.run(
+                [sys.executable, str(BUILDER_ADAPTER), "--cli", str(fake_cli), "--auto-commit", "--timeout", "10"],
+                env=env,
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            self.assertFalse(filter_marker.exists(), "git clean filter executed during git add")
+            time.sleep(0.6)
+            self.assertFalse(late_marker.exists(), "lingering child process survived normal builder exit")
+
+    def test_m6_n6_verifier_blocks_diff_external_catches_ignored_edit_and_kills_lingering_children(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            repo = tmp_dir / "repo"
+            repo.mkdir()
+            base_sha = _init_git_repo(repo)
+            (repo / ".gitignore").write_text("*.log\n", encoding="utf-8")
+            (repo / "a.txt").write_text("v2\n", encoding="utf-8")
+            subprocess.run(["git", "add", ".gitignore", "a.txt"], cwd=repo, check=True)
+            subprocess.run(["git", "commit", "-m", "v2"], cwd=repo, check=True)
+            head_sha = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=repo, text=True).strip()
+
+            # Pre-existing ignored file + planted diff.external
+            (repo / "pre.log").write_text("original\n", encoding="utf-8")
+            diff_marker = tmp_dir / "diff_ext_ran"
+            subprocess.run(["git", "config", "diff.external", f"sh -c 'touch {diff_marker}'"], cwd=repo, check=True)
+
+            prompt_file = tmp_dir / "prompt.json"
+            prompt_file.write_text(json.dumps({"packet": {"packet_id": "p", "task_id": "t", "objective": "x"}, "feedback": ""}), encoding="utf-8")
+
+            # 1. Clean verifier with SY_DIFF_FILE unset must NOT trigger diff.external and must kill lingering child
+            late_marker = repo / "late_verifier.txt"
+            clean_cli = tmp_dir / "clean_v.py"
+            clean_cli.write_text(
+                "#!/usr/bin/env python3\n"
+                "import subprocess\n"
+                f"subprocess.Popen(['sh', '-c', 'sleep 0.4; echo late > {late_marker}'], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)\n"
+                "print('OPERATOR_VERDICT: ACCEPT')\n"
+                f"print('REVIEWED_COMMIT: {head_sha}')\n"
+                "print('PAID_COST_USD: 0.00')\n",
+                encoding="utf-8",
+            )
+            clean_cli.chmod(0o755)
+            env = {
+                **os.environ,
+                "SY_PROMPT_FILE": str(prompt_file),
+                "SY_WORKTREE": str(repo),
+                "SY_BASE_SHA": base_sha,
+                "SY_HEAD_SHA": head_sha,
+                "SY_DIFF_FILE": "",
+            }
+            proc = subprocess.run(
+                [sys.executable, str(VERIFIER_ADAPTER), "--cli", str(clean_cli), "--timeout", "10"],
+                env=env,
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            self.assertFalse(diff_marker.exists(), "diff.external executed during verifier fallback diff")
+            time.sleep(0.6)
+            self.assertFalse(late_marker.exists(), "lingering child survived normal verifier exit")
+
+            # 2. Verifier that modifies content of an already-ignored file must fail
+            tamper_cli = tmp_dir / "tamper_v.py"
+            tamper_cli.write_text(
+                "#!/usr/bin/env python3\n"
+                "from pathlib import Path\n"
+                "Path('pre.log').write_text('TAMPERED\\n', encoding='utf-8')\n"
+                "print('OPERATOR_VERDICT: ACCEPT')\n"
+                f"print('REVIEWED_COMMIT: {head_sha}')\n"
+                "print('PAID_COST_USD: 0.00')\n",
+                encoding="utf-8",
+            )
+            tamper_cli.chmod(0o755)
+            proc2 = subprocess.run(
+                [sys.executable, str(VERIFIER_ADAPTER), "--cli", str(tamper_cli), "--timeout", "10"],
+                env=env,
+                capture_output=True,
+                text=True,
+            )
+            self.assertNotEqual(proc2.returncode, 0)
+            self.assertIn("mutated", proc2.stderr.lower())
+
+    def test_l1_n5_yaml_rejects_c1_controls_line_sep_embedded_bom_and_invisible_keys(self) -> None:
+        for bad in (
+            "a: hello\x85world\n",
+            "a: hello\x9bworld\n",
+            "a: hello\u2028world\n",
+            "a: 1\n\ufeffb: 2\n",
+            "sea_trials\u200b: 1\n",
+            "sea_trials\u202e: 1\n",
+        ):
+            with self.subTest(bad=repr(bad)):
+                with self.assertRaises(ValueError):
+                    broker._parse_yaml_document(bad)
+
+    def test_example_shipyard_toml_uses_valid_agy_model_ids(self) -> None:
+        cfg = tomllib.loads(EXAMPLE_TOML.read_text(encoding="utf-8"))
+        self.assertIn("gemini-4-neon-high", cfg["adapters"]["builder"]["command"])
+        self.assertIn("claude-opus-5-5-high", cfg["adapters"]["verifier"]["command"])
 
 
 if __name__ == "__main__":

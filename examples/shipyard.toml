@@ -14,7 +14,7 @@ zone_paths = []
 # See examples/adapters/README.md for zero-dependency reference CLI adapters.
 # Use ABSOLUTE paths: adapters run with cwd set to the run worktree, so a relative script path will not be found.
 # Adapters get a scrubbed environment; list extra variable names to pass through with env_allow = ["MY_API_KEY"].
-command = ["python3", "/path/to/shipyard/examples/adapters/agy_builder.py", "--model", "gemini-3-1-pro-high", "--auto-commit"]
+command = ["python3", "/path/to/shipyard/examples/adapters/agy_builder.py", "--model", "gemini-4-neon-high", "--auto-commit"]
 family = "gemini"
 
 [adapters.verifier]

@@ -114,11 +114,59 @@ def _load_prompt_payload(prompt_file: str) -> tuple[dict[str, Any], str]:
     return data["packet"], feedback
 
 
+def _git_filter_disable_args(worktree: Path, env: dict[str, str]) -> list[str]:
+    cfg_res = subprocess.run(
+        [
+            "git",
+            "-c",
+            "core.fsmonitor=false",
+            "-c",
+            "core.hooksPath=/dev/null",
+            "config",
+            "--name-only",
+            "--get-regexp",
+            r"^filter\.",
+        ],
+        cwd=worktree,
+        env=env,
+        shell=False,
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+    extra: list[str] = []
+    for key in sorted({line.strip() for line in cfg_res.stdout.splitlines() if line.strip()}):
+        if key.endswith(".required"):
+            extra.extend(["-c", f"{key}=false"])
+        else:
+            extra.extend(["-c", f"{key}="])
+    return extra
+
+
 def _git(worktree: Path, *args: str, check: bool = True) -> subprocess.CompletedProcess[str]:
+    env = os.environ.copy()
+    env["GIT_CONFIG_NOSYSTEM"] = "1"
+    env["GIT_CONFIG_GLOBAL"] = "/dev/null"
+    filter_args = _git_filter_disable_args(worktree, env) if (not args or args[0] != "config") else []
     try:
         return subprocess.run(
-            ["git", "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null", *args],
+            [
+                "git",
+                "-c",
+                "core.fsmonitor=false",
+                "-c",
+                "core.hooksPath=/dev/null",
+                "-c",
+                "diff.external=",
+                "-c",
+                "core.attributesfile=/dev/null",
+                "-c",
+                "core.pager=cat",
+                *filter_args,
+                *args,
+            ],
             cwd=worktree,
+            env=env,
             shell=False,
             check=check,
             capture_output=True,
@@ -179,6 +227,26 @@ def _snapshot_verifier_state(worktree: Path) -> dict[str, Any]:
                                 except OSError:
                                     gitdir_files[rel] = "<unreadable>"
 
+    ignored_files: dict[str, str] = {}
+    ign_res = _git(
+        worktree, "-c", "core.quotepath=false", "ls-files", "--others", "--ignored", "--exclude-standard", "-z", check=False
+    )
+    if ign_res.returncode == 0 and ign_res.stdout:
+        for rel in ign_res.stdout.split("\0"):
+            if not rel:
+                continue
+            fp = worktree / rel
+            if fp.is_symlink():
+                try:
+                    ignored_files[rel] = f"symlink:{os.readlink(fp)}"
+                except OSError:
+                    ignored_files[rel] = "symlink:<unreadable>"
+            elif fp.is_file():
+                try:
+                    ignored_files[rel] = hashlib.sha256(fp.read_bytes()).hexdigest()
+                except OSError:
+                    ignored_files[rel] = "<unreadable>"
+
     return {
         "status": status,
         "head": head,
@@ -186,6 +254,7 @@ def _snapshot_verifier_state(worktree: Path) -> dict[str, Any]:
         "refs": refs,
         "stash": stash,
         "gitdir_files": gitdir_files,
+        "ignored_files": ignored_files,
     }
 
 
@@ -254,7 +323,7 @@ def _load_diff(worktree: Path, diff_file: str, base_sha: str, head_sha: str, max
         )
         if ancestor.returncode != 0:
             raise AdapterError("worktree HEAD is not descended from SY_BASE_SHA")
-        proc = _git(worktree, "diff", f"{base_sha}..{head_sha}", check=False)
+        proc = _git(worktree, "diff", "--no-ext-diff", "--no-textconv", f"{base_sha}..{head_sha}", check=False)
         if proc.returncode != 0:
             raise AdapterError(f"git diff failed: {proc.stderr.strip()}")
         diff_text = proc.stdout
@@ -628,6 +697,12 @@ def run_verifier(argv: list[str] | None = None) -> int:
                 proc.kill()
             proc.wait()
         raise
+    finally:
+        # Ensure no lingering background child processes in the CLI's process group survive normal exit.
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)
+        except OSError:
+            pass
 
     after_state = _snapshot_verifier_state(worktree)
     if after_state != before_state:

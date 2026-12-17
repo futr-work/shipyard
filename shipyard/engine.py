@@ -254,6 +254,7 @@ def run_formula(
     force_reason: str = "",
     keep_worktree: bool = False,
     config_allow_default: bool = True,
+    deny_paths: list[str] | None = None,
 ) -> dict[str, Any]:
     """Execute a bounded builder/verifier voyage and optional dock."""
     if dock not in {"local", "pr", "merge"}:
@@ -405,7 +406,18 @@ def run_formula(
                     continue
                 break
 
-            changed = git(worktree, "diff", "--name-only", f"{base_sha}..{head}").stdout.splitlines()
+            changed = git(
+                worktree, "-c", "core.quotepath=false", "diff", "--name-only", f"{base_sha}..{head}"
+            ).stdout.splitlines()
+            if deny_paths:
+                from .broker import _path_matches_deny
+
+                for changed_file in changed:
+                    for dp in deny_paths:
+                        if _path_matches_deny(changed_file, dp):
+                            raise RunError(
+                                f"deny_paths_violation: changed file {changed_file!r} matches rudder.deny_paths ({dp!r})"
+                            )
             diff_file = diff_path
             if config["gates"]["enforce_zone_scope"] and not zone_scope_ok(
                 changed, packet["target_files"], False

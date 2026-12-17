@@ -84,11 +84,59 @@ def _load_prompt_payload(prompt_file: str) -> tuple[dict[str, Any], str]:
     return data["packet"], feedback
 
 
+def _git_filter_disable_args(worktree: Path, env: dict[str, str]) -> list[str]:
+    cfg_res = subprocess.run(
+        [
+            "git",
+            "-c",
+            "core.fsmonitor=false",
+            "-c",
+            "core.hooksPath=/dev/null",
+            "config",
+            "--name-only",
+            "--get-regexp",
+            r"^filter\.",
+        ],
+        cwd=worktree,
+        env=env,
+        shell=False,
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+    extra: list[str] = []
+    for key in sorted({line.strip() for line in cfg_res.stdout.splitlines() if line.strip()}):
+        if key.endswith(".required"):
+            extra.extend(["-c", f"{key}=false"])
+        else:
+            extra.extend(["-c", f"{key}="])
+    return extra
+
+
 def _git(worktree: Path, *args: str, check: bool = True) -> subprocess.CompletedProcess[str]:
+    env = os.environ.copy()
+    env["GIT_CONFIG_NOSYSTEM"] = "1"
+    env["GIT_CONFIG_GLOBAL"] = "/dev/null"
+    filter_args = _git_filter_disable_args(worktree, env) if (not args or args[0] != "config") else []
     try:
         return subprocess.run(
-            ["git", "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null", *args],
+            [
+                "git",
+                "-c",
+                "core.fsmonitor=false",
+                "-c",
+                "core.hooksPath=/dev/null",
+                "-c",
+                "diff.external=",
+                "-c",
+                "core.attributesfile=/dev/null",
+                "-c",
+                "core.pager=cat",
+                *filter_args,
+                *args,
+            ],
             cwd=worktree,
+            env=env,
             shell=False,
             check=check,
             capture_output=True,
@@ -340,7 +388,7 @@ def _auto_commit_if_dirty(
     add_proc = _git(worktree, "add", "-A", check=False)
     if add_proc.returncode != 0:
         raise AdapterError(f"git add failed: {add_proc.stderr.strip()}")
-    if not _git(worktree, "diff", "--cached", "--name-only").stdout.strip():
+    if not _git(worktree, "diff", "--no-ext-diff", "--no-textconv", "--cached", "--name-only").stdout.strip():
         return
     packet_id = str(packet.get("packet_id") or packet.get("task_id") or "order").strip()
     message = f"shipyard: {packet_id} (round {round_number})"
@@ -518,6 +566,12 @@ def run_builder(argv: list[str] | None = None) -> int:
                 proc.kill()
             proc.wait()
         raise
+    finally:
+        # Ensure no lingering background child processes in the CLI's process group survive normal exit.
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)
+        except OSError:
+            pass
 
     if proc.returncode != 0:
         detail = _sanitize_summary((stderr_text or stdout_text).strip(), max_lines=10)
