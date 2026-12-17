@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import re
 import shutil
 import subprocess
@@ -16,32 +17,172 @@ from .logbook import Logbook
 SHIP_SCHEMA_ID = "https://futr.work/shipbroker/spec/schemas/ship.v1.schema.json"
 REQUIRED_SECTIONS = ("hull", "bridge", "engine_room", "rudder", "rigging", "cargo", "logbook", "sea_trials")
 
+_NON_FINITE_RE = re.compile(r"^[+-]?(?:\.inf|\.nan)$", re.IGNORECASE)
+_BLOCK_SCALAR_HEADER_RE = re.compile(r"^([|>])(?:([+-])([1-9])?|([1-9])([+-])?)?$")
+_SIMPLE_ESCAPES = {
+    '"': '"',
+    "\\": "\\",
+    "/": "/",
+    "n": "\n",
+    "r": "\r",
+    "t": "\t",
+    "b": "\b",
+    "f": "\f",
+    "a": "\a",
+    "v": "\v",
+    "e": "\x1b",
+    "0": "\x00",
+    " ": " ",
+    "N": "\u0085",
+    "_": "\u00a0",
+    "L": "\u2028",
+    "P": "\u2029",
+}
+
+
+def _reject_non_finite(token: str) -> Any:
+    raise ValueError(f"non-finite numeric literal is not allowed: {token}")
+
+
+def _parse_finite_float(token: str) -> float:
+    num = float(token)
+    if not math.isfinite(num):
+        raise ValueError(f"non-finite numeric literal is not allowed: {token}")
+    return num
+
+
+def _check_trailing_comment(trailing: str, context: str) -> None:
+    if not trailing.strip():
+        return
+    if not trailing[0].isspace() or not trailing.lstrip(" \t").startswith("#"):
+        raise ValueError(f"unexpected content after {context}: {trailing.strip()}")
+
+
+def _decode_double_quoted(inner: str) -> str:
+    out: list[str] = []
+    i = 0
+    n = len(inner)
+    while i < n:
+        ch = inner[i]
+        if ch != "\\":
+            out.append(ch)
+            i += 1
+            continue
+        if i + 1 >= n:
+            raise ValueError("unterminated escape sequence in double-quoted string")
+        esc = inner[i + 1]
+        if esc in _SIMPLE_ESCAPES:
+            out.append(_SIMPLE_ESCAPES[esc])
+            i += 2
+        elif esc == "x":
+            hex_part = inner[i + 2 : i + 4]
+            if len(hex_part) != 2 or not re.fullmatch(r"[0-9a-fA-F]{2}", hex_part):
+                raise ValueError(f"invalid \\x escape in double-quoted string: \\x{hex_part}")
+            out.append(chr(int(hex_part, 16)))
+            i += 4
+        elif esc == "u":
+            hex_part = inner[i + 2 : i + 6]
+            if len(hex_part) != 4 or not re.fullmatch(r"[0-9a-fA-F]{4}", hex_part):
+                raise ValueError(f"invalid \\u escape in double-quoted string: \\u{hex_part}")
+            cp = int(hex_part, 16)
+            if 0xD800 <= cp <= 0xDBFF:
+                if inner[i + 6 : i + 8] != "\\u":
+                    raise ValueError("unpaired high surrogate in double-quoted string")
+                low_hex = inner[i + 8 : i + 12]
+                if len(low_hex) != 4 or not re.fullmatch(r"[0-9a-fA-F]{4}", low_hex):
+                    raise ValueError("invalid low surrogate escape in double-quoted string")
+                low = int(low_hex, 16)
+                if not (0xDC00 <= low <= 0xDFFF):
+                    raise ValueError("unpaired high surrogate in double-quoted string")
+                cp = 0x10000 + ((cp - 0xD800) << 10) + (low - 0xDC00)
+                i += 12
+            elif 0xDC00 <= cp <= 0xDFFF:
+                raise ValueError("unpaired low surrogate in double-quoted string")
+            else:
+                i += 6
+            out.append(chr(cp))
+        elif esc == "U":
+            hex_part = inner[i + 2 : i + 10]
+            if len(hex_part) != 8 or not re.fullmatch(r"[0-9a-fA-F]{8}", hex_part):
+                raise ValueError(f"invalid \\U escape in double-quoted string: \\U{hex_part}")
+            cp = int(hex_part, 16)
+            if cp > 0x10FFFF or 0xD800 <= cp <= 0xDFFF:
+                raise ValueError(f"invalid unicode codepoint in \\U escape: \\U{hex_part}")
+            out.append(chr(cp))
+            i += 10
+        else:
+            raise ValueError(f"unsupported escape sequence in double-quoted string: \\{esc}")
+    return "".join(out)
+
 
 def _split_flow(inner: str) -> list[str]:
     parts, buf, depth, sq, dq, esc = [], [], 0, False, False, False
-    for ch in inner:
+    token_start = True
+    i = 0
+    n = len(inner)
+    while i < n:
+        ch = inner[i]
         if esc:
             buf.append(ch)
             esc = False
+            i += 1
             continue
         if ch == "\\" and dq:
             buf.append(ch)
             esc = True
+            i += 1
             continue
-        if ch == "'" and not dq:
-            sq = not sq
-        elif ch == '"' and not sq:
-            dq = not dq
-        elif not sq and not dq:
-            if ch in "[{":
-                depth += 1
-            elif ch in "]}":
-                depth -= 1
-            elif ch == "," and depth == 0:
-                parts.append("".join(buf).strip())
-                buf = []
-                continue
+        if sq:
+            if ch == "'":
+                if i + 1 < n and inner[i + 1] == "'":
+                    buf.append("''")
+                    i += 2
+                    continue
+                sq = False
+            buf.append(ch)
+            i += 1
+            continue
+        if dq:
+            if ch == '"':
+                dq = False
+            buf.append(ch)
+            i += 1
+            continue
+        if ch == "'" and token_start:
+            sq = True
+            token_start = False
+            buf.append(ch)
+            i += 1
+            continue
+        if ch == '"' and token_start:
+            dq = True
+            token_start = False
+            buf.append(ch)
+            i += 1
+            continue
+        if ch in "[{":
+            depth += 1
+            token_start = True
+        elif ch in "]}":
+            depth -= 1
+            token_start = False
+        elif ch == "," and depth == 0:
+            item = "".join(buf).strip()
+            if not item:
+                raise ValueError(f"empty element in flow collection: {inner}")
+            parts.append(item)
+            buf = []
+            token_start = True
+            i += 1
+            continue
+        elif ch in ":,":
+            token_start = True
+        elif not ch.isspace():
+            token_start = False
         buf.append(ch)
+        i += 1
+    if sq or dq or depth != 0:
+        raise ValueError(f"unterminated flow collection: {inner}")
     tail = "".join(buf).strip()
     if tail:
         parts.append(tail)
@@ -52,39 +193,53 @@ def _parse_scalar(raw: str) -> Any:
     val = raw.strip()
     if val == "":
         return ""
-    if val.startswith('"') and val.endswith('"'):
-        return json.loads(val)
-    if val.startswith("'") and val.endswith("'"):
-        return val[1:-1]
-    if val in ("true", "True"):
+    if val.startswith('"'):
+        if len(val) < 2 or not val.endswith('"') or _find_closing_dquote(val, 1) != len(val) - 1:
+            raise ValueError(f"invalid double-quoted scalar: {val}")
+        return _decode_double_quoted(val[1:-1])
+    if val.startswith("'"):
+        if len(val) < 2 or not val.endswith("'") or _find_closing_squote(val, 1) != len(val) - 1:
+            raise ValueError(f"invalid single-quoted scalar: {val}")
+        return val[1:-1].replace("''", "'")
+    if val in ("true", "True", "TRUE"):
         return True
-    if val in ("false", "False"):
+    if val in ("false", "False", "FALSE"):
         return False
-    if val in ("null", "None", "~"):
+    if val in ("null", "Null", "NULL", "None", "~"):
         return None
-    if val.startswith("[") and val.endswith("]"):
+    if _NON_FINITE_RE.fullmatch(val):
+        raise ValueError(f"non-finite YAML scalar is not allowed: {val}")
+    if val.startswith("["):
+        if len(val) < 2 or not val.endswith("]"):
+            raise ValueError(f"invalid flow sequence: {val}")
         try:
-            return json.loads(val)
+            return json.loads(val, parse_constant=_reject_non_finite, parse_float=_parse_finite_float)
         except json.JSONDecodeError:
             inner = val[1:-1].strip()
             return [_parse_scalar(x) for x in _split_flow(inner)] if inner else []
-    if val.startswith("{") and val.endswith("}"):
+    if val.startswith("{"):
+        if len(val) < 2 or not val.endswith("}"):
+            raise ValueError(f"invalid flow mapping: {val}")
         try:
-            return json.loads(val)
+            return json.loads(val, parse_constant=_reject_non_finite, parse_float=_parse_finite_float)
         except json.JSONDecodeError:
             inner = val[1:-1].strip()
             out: dict[str, Any] = {}
             if inner:
                 for pair in _split_flow(inner):
-                    k, sep, v = pair.partition(":")
-                    if not sep:
+                    split = _split_mapping_key(pair)
+                    if split is None:
                         raise ValueError(f"invalid flow mapping entry: {pair}")
-                    out[str(_parse_scalar(k))] = _parse_scalar(v)
+                    k, v = split
+                    out[k] = _parse_scalar(v) if v != "" else None
             return out
-    if re.fullmatch(r"-?[0-9]+", val):
+    if re.fullmatch(r"[+-]?[0-9]+", val):
         return int(val)
-    if re.fullmatch(r"-?[0-9]+\.[0-9]+", val):
-        return float(val)
+    if re.fullmatch(r"[+-]?[0-9]+\.[0-9]+(?:[eE][+-]?[0-9]+)?", val):
+        num = float(val)
+        if not math.isfinite(num):
+            raise ValueError(f"non-finite YAML float: {val}")
+        return num
     return val
 
 
@@ -106,53 +261,565 @@ def _strip_comment(line: str) -> str:
     return line.rstrip()
 
 
-def _parse_yaml(lines: list[tuple[int, str]], start: int, base: int) -> tuple[Any, int]:
-    if start >= len(lines):
-        return {}, start
-    if lines[start][1].startswith("- ") or lines[start][1] == "-":
-        items: list[Any] = []
-        idx = start
-        while idx < len(lines) and lines[idx][0] == base and (lines[idx][1].startswith("- ") or lines[idx][1] == "-"):
-            indent, text = lines[idx]
-            rest = text[2:].strip() if text.startswith("- ") else ""
-            idx += 1
-            if not rest:
-                child, idx = _parse_yaml(lines, idx, lines[idx][0]) if idx < len(lines) else (None, idx)
-                items.append(child)
-            elif ":" in rest and not rest.startswith(("[", "{", '"', "'")):
-                k, _, v = rest.partition(":")
-                item: dict[str, Any] = {}
-                v = v.strip()
-                if v:
-                    item[k.strip()] = _parse_scalar(v)
-                else:
-                    child, idx = _parse_yaml(lines, idx, lines[idx][0]) if idx < len(lines) else ({}, idx)
-                    item[k.strip()] = child
-                if idx < len(lines) and lines[idx][0] > indent:
-                    more, idx = _parse_yaml(lines, idx, lines[idx][0])
-                    if isinstance(more, dict):
-                        item.update(more)
-                items.append(item)
-            else:
-                items.append(_parse_scalar(rest))
-        return items, idx
-    mapping: dict[str, Any] = {}
+def _strip_plain_comment(line: str) -> tuple[str, bool]:
+    for idx, ch in enumerate(line):
+        if ch == "#" and (idx == 0 or line[idx - 1].isspace()):
+            return line[:idx].rstrip(), True
+    return line.rstrip(), False
+
+
+def _find_closing_dquote(text: str, start: int) -> int:
+    esc = False
+    for idx in range(start, len(text)):
+        ch = text[idx]
+        if esc:
+            esc = False
+            continue
+        if ch == "\\":
+            esc = True
+        elif ch == '"':
+            return idx
+    return -1
+
+
+def _find_closing_squote(text: str, start: int) -> int:
     idx = start
-    while idx < len(lines) and lines[idx][0] == base:
-        indent, text = lines[idx]
-        if ":" not in text:
-            raise ValueError(f"expected key: value at {text}")
-        key, _, rest = text.partition(":")
-        key, rest = key.strip(), rest.strip()
+    n = len(text)
+    while idx < n:
+        if text[idx] == "'":
+            if idx + 1 < n and text[idx + 1] == "'":
+                idx += 2
+                continue
+            return idx
         idx += 1
-        if rest:
-            mapping[key] = _parse_scalar(rest)
-        elif idx < len(lines) and lines[idx][0] > indent:
-            child, idx = _parse_yaml(lines, idx, lines[idx][0])
-            mapping[key] = child
+    return -1
+
+
+def _is_trivia(text: str) -> bool:
+    return not text or text.startswith("#")
+
+
+def _skip_trivia(lines: list[tuple[int, str]], idx: int) -> int:
+    while idx < len(lines) and _is_trivia(lines[idx][1]):
+        idx += 1
+    return idx
+
+
+def _is_doc_start(indent: int, text: str) -> bool:
+    return indent == 0 and _strip_plain_comment(text)[0] == "---"
+
+
+def _is_doc_end(indent: int, text: str) -> bool:
+    return indent == 0 and _strip_plain_comment(text)[0] == "..."
+
+
+def _is_doc_marker(indent: int, text: str) -> bool:
+    return _is_doc_start(indent, text) or _is_doc_end(indent, text)
+
+
+def _is_seq_line(text: str) -> bool:
+    return text == "-" or text.startswith(("- ", "-\t"))
+
+
+def _split_mapping_key(text: str) -> tuple[str, str] | None:
+    if not text:
+        return None
+    if text[0] == '"':
+        close = _find_closing_dquote(text, 1)
+        if close == -1:
+            return None
+        j = close + 1
+        while j < len(text) and text[j] in (" ", "\t"):
+            j += 1
+        if j < len(text) and text[j] == ":":
+            return _decode_double_quoted(text[1:close]), text[j + 1 :].lstrip(" \t")
+        return None
+    if text[0] == "'":
+        close = _find_closing_squote(text, 1)
+        if close == -1:
+            return None
+        j = close + 1
+        while j < len(text) and text[j] in (" ", "\t"):
+            j += 1
+        if j < len(text) and text[j] == ":":
+            return text[1:close].replace("''", "'"), text[j + 1 :].lstrip(" \t")
+        return None
+    if text[0] in "[{":
+        return None
+    for idx, ch in enumerate(text):
+        if ch == "#" and (idx == 0 or text[idx - 1].isspace()):
+            return None
+        if ch == ":" and (idx + 1 == len(text) or text[idx + 1].isspace()):
+            key = text[:idx].strip()
+            if not key:
+                return None
+            return key, text[idx + 1 :].lstrip(" \t")
+    return None
+
+
+def _split_trailing_escape(segment: str) -> tuple[str, bool]:
+    bs_count = 0
+    pos = len(segment) - 1
+    while pos >= 0 and segment[pos] == "\\":
+        bs_count += 1
+        pos -= 1
+    if bs_count % 2 == 1:
+        return segment[:-1], True
+    end = len(segment)
+    while end > 0 and segment[end - 1] in (" ", "\t"):
+        j = end - 1
+        bs = 0
+        while j > 0 and segment[j - 1] == "\\":
+            bs += 1
+            j -= 1
+        if bs % 2 == 1:
+            break
+        end -= 1
+    return segment[:end], False
+
+
+def _parse_block_scalar(lines: list[tuple[int, str]], idx: int, parent_indent: int, header: str) -> tuple[str, int]:
+    match = _BLOCK_SCALAR_HEADER_RE.fullmatch(header)
+    if match is None:
+        raise ValueError(f"invalid block scalar header: {header}")
+    style = match.group(1)
+    chomp = match.group(2) or match.group(5) or "clip"
+    explicit_str = match.group(3) or match.group(4)
+    block_indent = (max(parent_indent, 0) + int(explicit_str)) if explicit_str else None
+
+    entries: list[tuple[bool, int, str]] = []
+    while idx < len(lines):
+        line_indent, line_text = lines[idx]
+        if line_text == "":
+            entries.append((True, line_indent, ""))
+            idx += 1
+            continue
+        if _is_doc_marker(line_indent, line_text):
+            break
+        if block_indent is None:
+            if line_indent <= parent_indent:
+                break
+            block_indent = line_indent
+        elif line_indent < block_indent:
+            break
+        entries.append((False, line_indent, line_text))
+        idx += 1
+
+    last_content = -1
+    for pos, (is_blank, _, _) in enumerate(entries):
+        if not is_blank:
+            last_content = pos
+    if last_content == -1:
+        return ("\n" * len(entries) if chomp == "+" else ""), idx
+
+    trailing_blanks = len(entries) - (last_content + 1)
+    assert block_indent is not None
+    content_lines = [
+        "" if is_blank else (" " * (li - block_indent) + lt)
+        for is_blank, li, lt in entries[: last_content + 1]
+    ]
+
+    if style == "|":
+        body = "\n".join(content_lines)
+    else:
+        chunks: list[str] = []
+        i = 0
+        n = len(content_lines)
+        while i < n:
+            line = content_lines[i]
+            if line == "":
+                chunks.append("\n")
+                i += 1
+                continue
+            more_indented = line[0] in (" ", "\t")
+            chunks.append(line)
+            blanks = 0
+            j = i + 1
+            while j < n and content_lines[j] == "":
+                blanks += 1
+                j += 1
+            if j < n:
+                next_more_indented = content_lines[j][0] in (" ", "\t")
+                if more_indented or next_more_indented:
+                    chunks.append("\n" * (1 + blanks))
+                elif blanks == 0:
+                    chunks.append(" ")
+                else:
+                    chunks.append("\n" * blanks)
+            i = j
+        body = "".join(chunks)
+
+    if chomp == "-":
+        return body, idx
+    if chomp == "+":
+        return body + "\n" * (1 + trailing_blanks), idx
+    return body + "\n", idx
+
+
+def _parse_double_quoted(lines: list[tuple[int, str]], idx: int, parent_indent: int, first_rest: str) -> tuple[str, int]:
+    close = _find_closing_dquote(first_rest, 1)
+    if close != -1:
+        _check_trailing_comment(first_rest[close + 1 :], "double-quoted string")
+        return _decode_double_quoted(first_rest[1:close]), idx
+
+    parts: list[str] = []
+    frag, escaped_nl = _split_trailing_escape(first_rest[1:])
+    parts.append(frag)
+    while True:
+        blanks = 0
+        while idx < len(lines) and lines[idx][1] == "":
+            blanks += 1
+            idx += 1
+        if idx >= len(lines):
+            raise ValueError("unterminated double-quoted string")
+        line_indent, line_text = lines[idx]
+        if _is_doc_marker(line_indent, line_text):
+            raise ValueError("unterminated double-quoted string before document marker")
+        if line_indent <= parent_indent:
+            raise ValueError("unterminated double-quoted string")
+        idx += 1
+        if blanks > 0:
+            parts.append("\\n" * blanks)
+        elif not escaped_nl:
+            parts.append(" ")
+        close = _find_closing_dquote(line_text, 0)
+        if close != -1:
+            _check_trailing_comment(line_text[close + 1 :], "double-quoted string")
+            parts.append(line_text[:close])
+            return _decode_double_quoted("".join(parts)), idx
+        frag, escaped_nl = _split_trailing_escape(line_text)
+        parts.append(frag)
+
+
+def _parse_single_quoted(lines: list[tuple[int, str]], idx: int, parent_indent: int, first_rest: str) -> tuple[str, int]:
+    close = _find_closing_squote(first_rest, 1)
+    if close != -1:
+        _check_trailing_comment(first_rest[close + 1 :], "single-quoted string")
+        return first_rest[1:close].replace("''", "'"), idx
+
+    parts: list[str] = [first_rest[1:].rstrip(" \t")]
+    while True:
+        blanks = 0
+        while idx < len(lines) and lines[idx][1] == "":
+            blanks += 1
+            idx += 1
+        if idx >= len(lines):
+            raise ValueError("unterminated single-quoted string")
+        line_indent, line_text = lines[idx]
+        if _is_doc_marker(line_indent, line_text):
+            raise ValueError("unterminated single-quoted string before document marker")
+        if line_indent <= parent_indent:
+            raise ValueError("unterminated single-quoted string")
+        idx += 1
+        if blanks > 0:
+            parts.append("\n" * blanks)
         else:
-            mapping[key] = {}
+            parts.append(" ")
+        close = _find_closing_squote(line_text, 0)
+        if close != -1:
+            _check_trailing_comment(line_text[close + 1 :], "single-quoted string")
+            parts.append(line_text[:close])
+            return "".join(parts).replace("''", "'"), idx
+        parts.append(line_text.rstrip(" \t"))
+
+
+def _scan_flow_line(
+    text: str,
+    stack: list[str],
+    sq: bool,
+    dq: bool,
+    esc: bool,
+    token_start: bool,
+) -> tuple[str, list[str], bool, bool, bool, bool, int]:
+    i = 0
+    n = len(text)
+    while i < n:
+        ch = text[i]
+        if esc:
+            esc = False
+            i += 1
+            continue
+        if ch == "\\" and dq:
+            esc = True
+            i += 1
+            continue
+        if sq:
+            if ch == "'":
+                if i + 1 < n and text[i + 1] == "'":
+                    i += 2
+                    continue
+                sq = False
+            i += 1
+            continue
+        if dq:
+            if ch == '"':
+                dq = False
+            i += 1
+            continue
+        if ch == "#" and (i == 0 or text[i - 1].isspace()):
+            return text[:i].rstrip(), stack, sq, dq, esc, token_start, -1
+        if ch == "'" and token_start:
+            sq = True
+            token_start = False
+        elif ch == '"' and token_start:
+            dq = True
+            token_start = False
+        elif ch == "[":
+            stack.append("]")
+            token_start = True
+        elif ch == "{":
+            stack.append("}")
+            token_start = True
+        elif ch in "]}":
+            if not stack or stack[-1] != ch:
+                raise ValueError(f"mismatched closing delimiter {ch!r} in flow collection: {text}")
+            stack.pop()
+            token_start = False
+            if not stack:
+                return text[: i + 1], stack, sq, dq, esc, token_start, i + 1
+        elif ch in ",:":
+            token_start = True
+        elif not ch.isspace():
+            token_start = False
+        i += 1
+    return text.rstrip(), stack, sq, dq, esc, token_start, -1
+
+
+def _parse_flow_collection(lines: list[tuple[int, str]], idx: int, parent_indent: int, first_rest: str) -> tuple[Any, int]:
+    stack: list[str] = []
+    chunk, stack, sq, dq, esc, token_start, end_pos = _scan_flow_line(first_rest, stack, False, False, False, True)
+    if not stack and end_pos != -1:
+        _check_trailing_comment(first_rest[end_pos:], "flow collection")
+        return _parse_scalar(chunk), idx
+
+    chunks = [chunk]
+    while stack:
+        idx = _skip_trivia(lines, idx)
+        if idx >= len(lines):
+            raise ValueError("unterminated flow collection")
+        line_indent, line_text = lines[idx]
+        if _is_doc_marker(line_indent, line_text):
+            raise ValueError("unterminated flow collection before document marker")
+        if line_indent < parent_indent:
+            raise ValueError("unterminated flow collection")
+        idx += 1
+        chunk, stack, sq, dq, esc, token_start, end_pos = _scan_flow_line(
+            line_text, stack, sq, dq, esc, token_start
+        )
+        chunks.append(chunk)
+        if not stack and end_pos != -1:
+            _check_trailing_comment(line_text[end_pos:], "flow collection")
+            break
+    return _parse_scalar(" ".join(chunks)), idx
+
+
+def _parse_plain_scalar(lines: list[tuple[int, str]], idx: int, parent_indent: int, first_rest: str) -> tuple[Any, int]:
+    first_clean, had_comment = _strip_plain_comment(first_rest)
+    parts = [first_clean]
+    if not had_comment:
+        while True:
+            look = idx
+            blanks = 0
+            while look < len(lines) and lines[look][1] == "":
+                blanks += 1
+                look += 1
+            if look >= len(lines):
+                break
+            line_indent, line_text = lines[look]
+            if line_text.startswith("#") or _is_doc_marker(line_indent, line_text):
+                break
+            if line_indent <= parent_indent:
+                break
+            if (
+                _is_seq_line(line_text)
+                or line_text == ":"
+                or line_text.startswith((": ", ":\t"))
+                or _split_mapping_key(line_text) is not None
+            ):
+                raise ValueError(f"invalid continuation in plain scalar: {line_text}")
+            clean, line_had_comment = _strip_plain_comment(line_text)
+            if blanks > 0:
+                parts.append("\n" * blanks + clean)
+            else:
+                parts.append(" " + clean)
+            idx = look + 1
+            if line_had_comment:
+                break
+    combined = "".join(parts)
+    if len(parts) > 1:
+        return combined, idx
+    return _parse_scalar(combined), idx
+
+
+def _parse_value(lines: list[tuple[int, str]], idx: int, parent_indent: int, raw_rest: str) -> tuple[Any, int]:
+    if raw_rest[0] in "|>":
+        head, _ = _strip_plain_comment(raw_rest)
+        return _parse_block_scalar(lines, idx, parent_indent, head)
+    if raw_rest.startswith('"'):
+        return _parse_double_quoted(lines, idx, parent_indent, raw_rest)
+    if raw_rest.startswith("'"):
+        return _parse_single_quoted(lines, idx, parent_indent, raw_rest)
+    if raw_rest[0] in "[{":
+        return _parse_flow_collection(lines, idx, parent_indent, raw_rest)
+    return _parse_plain_scalar(lines, idx, parent_indent, raw_rest)
+
+
+def _parse_mapping_value(lines: list[tuple[int, str]], idx: int, key_col: int, raw_rest: str) -> tuple[Any, int]:
+    if raw_rest and not raw_rest.startswith("#"):
+        return _parse_value(lines, idx, key_col, raw_rest)
+    next_idx = _skip_trivia(lines, idx)
+    if next_idx >= len(lines):
+        return None, next_idx
+    next_indent, next_text = lines[next_idx]
+    if _is_doc_marker(next_indent, next_text):
+        return None, next_idx
+    if next_indent >= key_col and _is_seq_line(next_text):
+        return _parse_sequence(lines, next_idx, next_indent)
+    if next_indent > key_col:
+        return _parse_yaml(lines, next_idx, next_indent, parent_indent=key_col)
+    return None, next_idx
+
+
+def _parse_mapping(
+    lines: list[tuple[int, str]],
+    start: int,
+    base: int,
+    target: dict[str, Any] | None = None,
+) -> tuple[dict[str, Any], int]:
+    mapping: dict[str, Any] = target if target is not None else {}
+    idx = _skip_trivia(lines, start)
+    while idx < len(lines):
+        indent, text = lines[idx]
+        if _is_doc_marker(indent, text):
+            break
+        if indent < base:
+            break
+        if indent > base:
+            raise ValueError(f"unexpected indentation ({indent} > {base}) at: {text}")
+        if _is_seq_line(text):
+            raise ValueError(f"unexpected sequence item in mapping at: {text}")
+        split = _split_mapping_key(text)
+        if split is None:
+            raise ValueError(f"expected key: value at {text}")
+        key, raw_rest = split
+        idx += 1
+        val, idx = _parse_mapping_value(lines, idx, base, raw_rest)
+        mapping[key] = val
+        idx = _skip_trivia(lines, idx)
     return mapping, idx
+
+
+def _parse_seq_item(lines: list[tuple[int, str]], idx: int, item_indent: int, item_text: str) -> tuple[Any, int]:
+    after_dash = item_text[1:]
+    stripped = after_dash.lstrip(" \t")
+    content_col = item_indent + 1 + (len(after_dash) - len(stripped))
+    if not stripped or stripped.startswith("#"):
+        next_idx = _skip_trivia(lines, idx)
+        if next_idx >= len(lines):
+            return None, next_idx
+        next_indent, next_text = lines[next_idx]
+        if _is_doc_marker(next_indent, next_text) or next_indent <= item_indent:
+            return None, next_idx
+        return _parse_yaml(lines, next_idx, next_indent, parent_indent=item_indent)
+    if _is_seq_line(stripped):
+        first_inner, idx = _parse_seq_item(lines, idx, content_col, stripped)
+        inner_items: list[Any] = [first_inner]
+        idx = _skip_trivia(lines, idx)
+        while idx < len(lines):
+            ni, nt = lines[idx]
+            if _is_doc_marker(ni, nt) or ni < content_col:
+                break
+            if ni > content_col:
+                raise ValueError(f"unexpected indentation ({ni} > {content_col}) in nested sequence at: {nt}")
+            if not _is_seq_line(nt):
+                break
+            idx += 1
+            sub_item, idx = _parse_seq_item(lines, idx, ni, nt)
+            inner_items.append(sub_item)
+            idx = _skip_trivia(lines, idx)
+        return inner_items, idx
+    split = _split_mapping_key(stripped)
+    if split is not None:
+        k, raw_rest = split
+        item: dict[str, Any] = {}
+        val, idx = _parse_mapping_value(lines, idx, content_col, raw_rest)
+        item[k] = val
+        idx = _skip_trivia(lines, idx)
+        if idx < len(lines):
+            ni, nt = lines[idx]
+            if not _is_doc_marker(ni, nt):
+                if ni == content_col and not _is_seq_line(nt):
+                    item, idx = _parse_mapping(lines, idx, content_col, target=item)
+                elif ni > item_indent:
+                    raise ValueError(f"unexpected indentation ({ni}) in sequence mapping at: {nt}")
+        return item, idx
+    return _parse_value(lines, idx, item_indent, stripped)
+
+
+def _parse_sequence(lines: list[tuple[int, str]], start: int, base: int) -> tuple[list[Any], int]:
+    items: list[Any] = []
+    idx = _skip_trivia(lines, start)
+    while idx < len(lines):
+        indent, text = lines[idx]
+        if _is_doc_marker(indent, text):
+            break
+        if indent < base:
+            break
+        if indent > base:
+            raise ValueError(f"unexpected indentation ({indent} > {base}) in sequence at: {text}")
+        if not _is_seq_line(text):
+            break
+        idx += 1
+        item, idx = _parse_seq_item(lines, idx, indent, text)
+        items.append(item)
+        idx = _skip_trivia(lines, idx)
+    return items, idx
+
+
+def _parse_yaml(
+    lines: list[tuple[int, str]],
+    start: int,
+    base: int,
+    parent_indent: int | None = None,
+) -> tuple[Any, int]:
+    idx = _skip_trivia(lines, start)
+    if idx >= len(lines):
+        return {}, idx
+    indent, text = lines[idx]
+    if _is_doc_marker(indent, text):
+        return {}, idx
+    if _is_seq_line(text):
+        return _parse_sequence(lines, idx, indent)
+    if _split_mapping_key(text) is not None:
+        return _parse_mapping(lines, idx, indent)
+    eff_parent = parent_indent if parent_indent is not None else (base - 1)
+    return _parse_value(lines, idx + 1, eff_parent, text)
+
+
+def _parse_yaml_document(raw: str) -> Any:
+    parsed: list[tuple[int, str]] = []
+    raw_lines = raw.replace("\r\n", "\n").replace("\r", "\n").split("\n")
+    for lineno, raw_line in enumerate(raw_lines, start=1):
+        stripped = raw_line.lstrip(" ")
+        indent = len(raw_line) - len(stripped)
+        if stripped.startswith("\t"):
+            raise ValueError(f"tab indentation is not allowed in YAML (line {lineno})")
+        if not stripped:
+            parsed.append((0, ""))
+        else:
+            parsed.append((indent, stripped))
+    idx = _skip_trivia(parsed, 0)
+    if idx < len(parsed) and _is_doc_start(*parsed[idx]):
+        idx = _skip_trivia(parsed, idx + 1)
+    if idx >= len(parsed):
+        return {}
+    data, idx = _parse_yaml(parsed, idx, parsed[idx][0], parent_indent=-1)
+    idx = _skip_trivia(parsed, idx)
+    if idx < len(parsed) and _is_doc_end(*parsed[idx]):
+        idx = _skip_trivia(parsed, idx + 1)
+    if idx < len(parsed):
+        raise ValueError(f"unexpected trailing YAML content: {parsed[idx][1]}")
+    return data
 
 
 def load_ship_manifest(pkg_dir: Path) -> tuple[dict[str, Any], Path]:
@@ -161,14 +828,9 @@ def load_ship_manifest(pkg_dir: Path) -> tuple[dict[str, Any], Path]:
         if candidate.is_file():
             raw = candidate.read_text(encoding="utf-8")
             if candidate.suffix == ".json":
-                data = json.loads(raw)
+                data = json.loads(raw, parse_constant=_reject_non_finite, parse_float=_parse_finite_float)
             else:
-                parsed = [
-                    (len(c) - len(c.lstrip(" ")), c.lstrip(" "))
-                    for line in raw.splitlines()
-                    if (c := _strip_comment(line)).strip()
-                ]
-                data, _ = _parse_yaml(parsed, 0, parsed[0][0] if parsed else 0)
+                data = _parse_yaml_document(raw)
             if not isinstance(data, dict):
                 raise ValueError(f"{name} must decode to an object")
             return data, candidate
