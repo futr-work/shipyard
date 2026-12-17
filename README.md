@@ -241,16 +241,16 @@ Overrides (`--force --force-reason "..."`) are audited into `forced_overrides` i
 
 A **Shipmate** is the crew member responsible for a specific outcome. A **station** describes the work they own, the decisions they can make and the evidence they owe the next person. The responsibility survives a change of model or Berth.
 
-The operator sets the mission and decides what to delegate. A Captain can direct work within those limits. A First Officer can coordinate handoffs between station leads. Neither title grants credentials or overrides a gate.
+The operator sets the mission and decides what to delegate. A Captain can direct work within those limits. A First Officer can coordinate handoffs between station leads. Neither title grants credentials or overrides a gate. The [comms.v1 example](examples/comms.json) shows a Captain recording a gate decision and issuing an all-stop.
 
 | Station in a build voyage | Responsibility | Handoff |
 |---|---|---|
 | First Officer | Turn a signal into a bounded Order with acceptance criteria | Objective, allowed zone and checks for the Builder |
-| Builder | Implement the Order in an isolated Berth | Exact commit and check results for the Verifier |
+| Builder | Implement the Order in an isolated Berth | Exact commit and diff for the Verifier after checks pass |
 | Verifier | Review that commit independently using a different model family | Verdict tied to the commit, with reasons for any revision |
-| Advisor | Help diagnose a failed check or review when configured | Read-only guidance for the next attempt |
+| Advisor | When configured, advise after a Pre-Outfit failure or a `REVISE` verdict | Read-only guidance for the next attempt |
 
-**What runs today.** The First Officer is an example of how to organize work. The [Formula engine](shipyard/engine.py) runs the configured Builder, Verifier and optional Advisor adapters. A Ship can group responsibilities under department leads without running a model for each title. The Governor and gates enforce policy, and the Logbook preserves the evidence.
+**What runs today.** The First Officer is an example of how to organize work. The [Formula engine](shipyard/engine.py) runs the configured Builder, Verifier and optional Advisor adapters. A Ship can group responsibilities under department leads without running a model for each title. The engine and its [gates](shipyard/gates.py) enforce policy, and the Logbook preserves the evidence.
 
 For a commissioned Ship, describe the crew in the [Shipbroker package](https://github.com/futr-work/shipbroker#shipmates-and-stations). The buyer binds the required capabilities in their Harbor. A role in a package does not automatically become a Formula step.
 
