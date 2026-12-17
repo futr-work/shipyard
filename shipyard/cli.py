@@ -87,6 +87,13 @@ def parser() -> argparse.ArgumentParser:
     launch = sub.add_parser("launch")
     launch.add_argument("harbor_dir")
     launch.add_argument("--dry-run", action="store_true")
+    launch.add_argument("--execute", action="store_true")
+    launch.add_argument("--packet", default=None)
+    launch.add_argument("--config", default=None)
+    launch.add_argument("--dock", choices=("local", "pr", "merge"), default=None)
+    launch.add_argument("--force", action="store_true")
+    launch.add_argument("--force-reason", default="")
+    launch.add_argument("--keep-worktree", action="store_true")
     launch.add_argument("--json", action="store_true")
     berth = sub.add_parser("berth")
     berth_sub = berth.add_subparsers(dest="berth_command", required=True)
@@ -167,7 +174,17 @@ def main(argv: list[str] | None = None) -> int:
             return 0
         if args.command == "launch":
             from .broker import launch_ship
-            result = launch_ship(args.harbor_dir, args.dry_run)
+            result = launch_ship(
+                args.harbor_dir,
+                args.dry_run,
+                execute=args.execute,
+                packet=args.packet,
+                config_path=args.config,
+                dock=args.dock,
+                force=args.force,
+                force_reason=args.force_reason,
+                keep_worktree=args.keep_worktree,
+            )
             output(result, args.json)
             return 0
         if args.command == "berth":

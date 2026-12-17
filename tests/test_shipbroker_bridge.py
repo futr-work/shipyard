@@ -1,8 +1,17 @@
+import contextlib
 import json
+import sqlite3
+import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
 
+ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+from conformance import run_conformance
 from shipyard.cli import main as sy_main
 
 
@@ -448,6 +457,416 @@ tab_block:\t|-
             with self.subTest(raw=raw):
                 with self.assertRaises(ValueError):
                     _parse_yaml_document(raw)
+
+
+class LaunchExecuteTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.folder = tempfile.TemporaryDirectory()
+        self.tmp = Path(self.folder.name)
+        self.root = self.tmp / "repo"
+        self.scripts = self.tmp / "scripts"
+        self.root.mkdir()
+        self.scripts.mkdir()
+        self.bin_sy = str(ROOT / "bin" / "sy")
+
+        subprocess.run(["git", "init", "-b", "main"], cwd=self.root, check=True, capture_output=True)
+        (self.root / "README.md").write_text("base\n", encoding="utf-8")
+        subprocess.run(["git", "add", "README.md"], cwd=self.root, check=True, capture_output=True)
+        self.git("-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-m", "base")
+
+    def tearDown(self) -> None:
+        self.folder.cleanup()
+
+    def git(self, *args: str) -> str:
+        proc = subprocess.run(
+            ["git", *args],
+            cwd=self.root,
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+        return proc.stdout.strip()
+
+    def run_sy(self, *args: str) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(
+            [sys.executable, self.bin_sy, *args],
+            cwd=self.root,
+            capture_output=True,
+            text=True,
+        )
+
+    def commission_sample_ship(self, sea_trial_cmd: list[str] | None = None) -> Path:
+        pkg = self.tmp / "pkg"
+        if pkg.exists():
+            import shutil
+            shutil.rmtree(pkg)
+        (pkg / "charts").mkdir(parents=True)
+        (pkg / "charts" / "sop.md").write_text("# SOP\n", encoding="utf-8")
+        ship_yaml = SAMPLE_SHIP_YAML
+        if sea_trial_cmd is not None:
+            ship_yaml = ship_yaml.replace(
+                '    - ["python3", "-c", "print(\'trial ok\')"]',
+                f"    - {json.dumps(sea_trial_cmd)}",
+            )
+        (pkg / "ship.yaml").write_text(ship_yaml, encoding="utf-8")
+
+        harbor = self.root / ".harbor" / "sample-tugboat"
+        proc = self.run_sy("commission", str(pkg), "--dest", str(harbor), "--force", "--json")
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        return harbor
+
+    def write_packet(self, branch: str = "task/launch-exec") -> Path:
+        packet = self.scripts / "order.toml"
+        packet.write_text(
+            f"""packet_id = "pkt_launch_exec"
+task_id = "tsk_launch01"
+objective = "Execute ship launch order."
+branch = {json.dumps(branch)}
+base_branch = "main"
+target_files = ["README.md"]
+pre_outfit = ["true"]
+""",
+            encoding="utf-8",
+        )
+        return packet
+
+    def write_adapters(self, sentinel: Path | None = None) -> tuple[Path, Path]:
+        sentinel_line = (
+            f"Path({json.dumps(str(sentinel))}).write_text('ran\\n', encoding='utf-8')\n"
+            if sentinel is not None
+            else ""
+        )
+        builder = self.scripts / "builder.py"
+        builder.write_text(
+            f"""import subprocess
+from pathlib import Path
+
+{sentinel_line}Path("README.md").write_text("built by mock adapter\\n", encoding="utf-8")
+subprocess.run(["git", "add", "README.md"], check=True)
+subprocess.run(
+    ["git", "-c", "user.name=Builder", "-c", "user.email=builder@example.invalid", "commit", "-m", "mock build"],
+    check=True,
+    stdout=subprocess.DEVNULL,
+)
+head = subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip()
+print(f"BUILDER_COMMIT: {{head}}")
+print("PAID_COST_USD: 0.10")
+""",
+            encoding="utf-8",
+        )
+        verifier = self.scripts / "verifier.py"
+        verifier.write_text(
+            f"""import subprocess
+from pathlib import Path
+
+{sentinel_line}head = subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip()
+print("OPERATOR_VERDICT: ACCEPT")
+print(f"REVIEWED_COMMIT: {{head}}")
+print("PAID_COST_USD: 0.25")
+""",
+            encoding="utf-8",
+        )
+        return builder, verifier
+
+    def write_config(
+        self,
+        path: Path,
+        builder: Path,
+        verifier: Path,
+        *,
+        builder_family: str = "family-alpha",
+        verifier_family: str = "family-beta",
+        max_wip: int = 2,
+        pr_command: list[str] | None = None,
+    ) -> Path:
+        path.write_text(
+            f"""[yard]
+name = "test-yard"
+base_branch = "main"
+
+[gates]
+max_wip = {max_wip}
+max_revise = 2
+wip_check_command = []
+enforce_zone_scope = false
+zone_paths = []
+
+[adapters.builder]
+command = {json.dumps([sys.executable, str(builder)])}
+family = {json.dumps(builder_family)}
+
+[adapters.verifier]
+command = {json.dumps([sys.executable, str(verifier)])}
+family = {json.dumps(verifier_family)}
+
+[dock]
+pr_command = {json.dumps(pr_command or [])}
+merge_command = []
+""",
+            encoding="utf-8",
+        )
+        return path
+
+    def test_non_execute_backward_compatibility(self) -> None:
+        harbor = self.commission_sample_ship()
+
+        ready = self.run_sy("launch", str(harbor), "--json")
+        self.assertEqual(ready.returncode, 0, ready.stdout + ready.stderr)
+        ready_data = json.loads(ready.stdout)
+        self.assertTrue(ready_data["ok"])
+        self.assertEqual(ready_data["mode"], "ready")
+        self.assertEqual(ready_data["ship_id"], "sample-tugboat")
+        self.assertEqual(ready_data["vessel_class"], "tugboat")
+        self.assertEqual(ready_data["harbor_dir"], str(harbor.resolve()))
+        self.assertEqual(len(ready_data["sea_trials"]), 1)
+        self.assertNotIn("sling", ready_data)
+
+        binding_path = harbor / "harbor-binding.json"
+        binding_path.write_text(
+            json.dumps({"engine_bindings": {"builder": {"provider": "UNBOUND"}}}),
+            encoding="utf-8",
+        )
+
+        dry = self.run_sy("launch", str(harbor), "--dry-run", "--json")
+        self.assertEqual(dry.returncode, 0, dry.stdout + dry.stderr)
+        dry_data = json.loads(dry.stdout)
+        self.assertTrue(dry_data["ok"])
+        self.assertEqual(dry_data["mode"], "dry_run")
+        self.assertNotIn("sling", dry_data)
+
+        blocked = self.run_sy("launch", str(harbor), "--json")
+        self.assertEqual(blocked.returncode, 1)
+        blocked_data = json.loads(blocked.stdout)
+        self.assertFalse(blocked_data["ok"])
+        self.assertIn("unbound engine_room roles", blocked_data["error"])
+
+        for raw_binding in (
+            "[]",
+            '{"score": NaN, "engine_bindings": {}}',
+            '{"engine_bindings": {"builder": "bad"}}',
+        ):
+            with self.subTest(raw_binding=raw_binding):
+                binding_path.write_text(raw_binding, encoding="utf-8")
+                malformed = self.run_sy("launch", str(harbor), "--dry-run", "--json")
+                self.assertEqual(malformed.returncode, 1)
+                malformed_data = json.loads(malformed.stdout)
+                self.assertFalse(malformed_data["ok"])
+                self.assertTrue(malformed_data["error"])
+
+    def test_flag_validation_fails_before_sea_trials(self) -> None:
+        harbor = self.commission_sample_ship(
+            sea_trial_cmd=[
+                sys.executable,
+                "-c",
+                "from pathlib import Path; Path('trial_ran.txt').write_text('ran\\n', encoding='utf-8')",
+            ]
+        )
+        sentinel = harbor / "trial_ran.txt"
+        if sentinel.exists():
+            sentinel.unlink()
+        self.assertFalse(sentinel.exists())
+
+        order = self.write_packet()
+        override_cfg = self.scripts / "override.toml"
+        override_cfg.write_text("", encoding="utf-8")
+
+        cases = [
+            (["launch", str(harbor), "--execute", "--json"], "--execute requires --packet"),
+            (["launch", str(harbor), "--packet", str(order), "--json"], "--packet requires --execute"),
+            (["launch", str(harbor), "--dock", "local", "--json"], "--dock requires --execute"),
+            (["launch", str(harbor), "--config", str(override_cfg), "--json"], "--config requires --execute"),
+            (["launch", str(harbor), "--force", "--json"], "--force requires --execute"),
+            (["launch", str(harbor), "--keep-worktree", "--json"], "--keep-worktree requires --execute"),
+            (
+                ["launch", str(harbor), "--execute", "--packet", str(order), "--force", "--json"],
+                "--force requires --force-reason",
+            ),
+        ]
+        for args, expected_err in cases:
+            with self.subTest(args=args):
+                proc = self.run_sy(*args)
+                self.assertEqual(proc.returncode, 1)
+                data = json.loads(proc.stdout)
+                self.assertFalse(data["ok"])
+                self.assertIn(expected_err, data["error"])
+                self.assertFalse(sentinel.exists())
+
+        ok_proc = self.run_sy("launch", str(harbor), "--dry-run", "--json")
+        self.assertEqual(ok_proc.returncode, 0, ok_proc.stdout + ok_proc.stderr)
+        self.assertTrue(sentinel.is_file())
+
+    def test_execute_binding_and_config_fail_closed(self) -> None:
+        harbor = self.commission_sample_ship()
+        order = self.write_packet()
+        builder, verifier = self.write_adapters()
+
+        empty_cfg = self.run_sy("launch", str(harbor), "--execute", "--packet", str(order), "--json")
+        self.assertEqual(empty_cfg.returncode, 1)
+        self.assertIn("adapters.builder.command is empty", json.loads(empty_cfg.stdout)["error"])
+
+        self.write_config(harbor / "shipyard.toml", builder, verifier)
+        binding_path = harbor / "harbor-binding.json"
+        binding_path.write_text(
+            json.dumps({"engine_bindings": {"builder": {"provider": "UNBOUND"}}}),
+            encoding="utf-8",
+        )
+        unbound = self.run_sy("launch", str(harbor), "--execute", "--packet", str(order), "--json")
+        self.assertEqual(unbound.returncode, 1)
+        self.assertIn("unbound engine_room roles", json.loads(unbound.stdout)["error"])
+        self.assertFalse((self.root / ".shipyard" / "logbook.db").exists())
+        binding_path.unlink()
+
+        self.write_config(
+            harbor / "shipyard.toml",
+            builder,
+            verifier,
+            builder_family="same-family",
+            verifier_family="Same-Family",
+        )
+        same_fam = self.run_sy("launch", str(harbor), "--execute", "--packet", str(order), "--json")
+        self.assertEqual(same_fam.returncode, 1)
+        self.assertIn("cross_family", json.loads(same_fam.stdout)["error"])
+
+        self.write_config(harbor / "shipyard.toml", builder, verifier, pr_command=[])
+        no_pr = self.run_sy(
+            "launch", str(harbor), "--execute", "--packet", str(order), "--dock", "pr", "--json"
+        )
+        self.assertEqual(no_pr.returncode, 1)
+        self.assertIn("dock pr command is not configured", json.loads(no_pr.stdout)["error"])
+
+        (harbor / "shipyard.toml").unlink()
+        missing_cfg = self.run_sy("launch", str(harbor), "--execute", "--packet", str(order), "--json")
+        self.assertEqual(missing_cfg.returncode, 1)
+        self.assertIn("configuration not found", json.loads(missing_cfg.stdout)["error"])
+
+    def test_execute_dry_run_skips_branch_and_adapters(self) -> None:
+        harbor = self.commission_sample_ship()
+        order = self.write_packet()
+        adapter_sentinel = self.scripts / "adapter_ran.txt"
+        builder, verifier = self.write_adapters(sentinel=adapter_sentinel)
+        self.write_config(harbor / "shipyard.toml", builder, verifier)
+        (harbor / "harbor-binding.json").write_text(
+            json.dumps({"engine_bindings": {"builder": {"provider": "UNBOUND"}}}),
+            encoding="utf-8",
+        )
+
+        proc = self.run_sy("launch", str(harbor), "--execute", "--packet", str(order), "--dry-run", "--json")
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        data = json.loads(proc.stdout)
+        self.assertTrue(data["ok"])
+        self.assertEqual(data["mode"], "execute_dry_run")
+        self.assertEqual(data["dock"], "local")
+        self.assertEqual(data["sling"]["status"], "dry_run")
+        self.assertEqual(self.git("branch", "--list", "task/launch-exec"), "")
+        self.assertFalse(adapter_sentinel.exists())
+
+    def test_execute_end_to_end_through_sling(self) -> None:
+        harbor = self.commission_sample_ship()
+        order = self.write_packet()
+        builder, verifier = self.write_adapters()
+        self.write_config(harbor / "shipyard.toml", builder, verifier)
+
+        proc = self.run_sy(
+            "launch", ".harbor/sample-tugboat", "--execute", "--packet", str(order), "--json"
+        )
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        data = json.loads(proc.stdout)
+        self.assertTrue(data["ok"])
+        self.assertEqual(data["mode"], "executed")
+        self.assertEqual(data["dock"], "local")
+        self.assertEqual(data["ship_id"], "sample-tugboat")
+        self.assertTrue(data["sea_trials"])
+
+        sling = data["sling"]
+        self.assertEqual(sling["status"], "accepted")
+        self.assertEqual(run_conformance.validate_document("formula", sling["formula"]), [])
+        self.assertEqual(run_conformance.validate_document("gates", sling["gates"]), [])
+        self.assertEqual(run_conformance.validate_document("memory", sling["memory_record"]), [])
+
+        self.assertEqual(self.git("rev-parse", "task/launch-exec"), sling["head_sha"])
+        worktree_dir = self.root / ".shipyard" / "worktrees" / sling["run_id"]
+        self.assertFalse(worktree_dir.exists())
+        self.assertFalse(any((self.root / ".shipyard" / "worktrees").iterdir()))
+
+        with contextlib.closing(sqlite3.connect(self.root / ".shipyard" / "logbook.db")) as conn:
+            row = conn.execute(
+                "SELECT status FROM runs WHERE run_id = ?",
+                (sling["run_id"],),
+            ).fetchone()
+        self.assertIsNotNone(row)
+        self.assertEqual(row[0], "accepted")
+
+        projection_path = self.root / ".shipyard" / "projections" / "latest.json"
+        self.assertTrue(projection_path.is_file())
+        projection = json.loads(projection_path.read_text(encoding="utf-8"))
+        self.assertEqual(run_conformance.validate_document("projection", projection), [])
+        self.assertEqual(projection["entities"][0]["id"], sling["run_id"])
+        self.assertEqual(projection["entities"][0]["status"], "accepted")
+
+    def test_execute_config_dock_pr_force_and_keep_worktree_passthrough(self) -> None:
+        self.commission_sample_ship()
+        order = self.write_packet(branch="task/launch-pr")
+        builder, verifier = self.write_adapters()
+
+        pr_script = self.scripts / "mock_pr.py"
+        pr_script.write_text(
+            "import sys\nprint(f'PR_URL: https://example.invalid/pr/{sys.argv[1]}')\n",
+            encoding="utf-8",
+        )
+        override_cfg = self.scripts / "override.toml"
+        self.write_config(
+            override_cfg,
+            builder,
+            verifier,
+            max_wip=0,
+            pr_command=[sys.executable, str(pr_script), "{branch}"],
+        )
+
+        blocked = self.run_sy(
+            "launch",
+            ".harbor/sample-tugboat",
+            "--execute",
+            "--packet",
+            str(order),
+            "--config",
+            str(override_cfg),
+            "--dock",
+            "pr",
+            "--json",
+        )
+        self.assertEqual(blocked.returncode, 1)
+        self.assertIn("wip_cap", json.loads(blocked.stdout)["error"])
+
+        proc = self.run_sy(
+            "launch",
+            ".harbor/sample-tugboat",
+            "--execute",
+            "--packet",
+            str(order),
+            "--config",
+            str(override_cfg),
+            "--dock",
+            "pr",
+            "--force",
+            "--force-reason",
+            "urgent maintenance",
+            "--keep-worktree",
+            "--json",
+        )
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        data = json.loads(proc.stdout)
+        self.assertTrue(data["ok"])
+        self.assertEqual(data["mode"], "executed")
+        self.assertEqual(data["dock"], "pr")
+        self.assertEqual(data["config_file"], str(override_cfg.resolve()))
+
+        sling = data["sling"]
+        self.assertEqual(sling["status"], "accepted")
+        self.assertEqual(sling["pr_url"], "https://example.invalid/pr/task/launch-pr")
+        self.assertEqual(len(sling["forced_overrides"]), 1)
+        self.assertEqual(sling["forced_overrides"][0]["reason"], "urgent maintenance")
+        self.assertEqual(sling["forced_overrides"][0]["wip_count"], 0)
+        self.assertTrue((self.root / ".shipyard" / "worktrees" / sling["run_id"]).is_dir())
 
 
 if __name__ == "__main__":

@@ -937,24 +937,98 @@ def commission_ship(package_dir: str | Path, dest: str | Path | None = None, for
     }
 
 
-def launch_ship(harbor_dir: str | Path, dry_run: bool = False) -> dict[str, Any]:
+def launch_ship(
+    harbor_dir: str | Path,
+    dry_run: bool = False,
+    *,
+    execute: bool = False,
+    packet: str | Path | None = None,
+    config_path: str | Path | None = None,
+    dock: str | None = None,
+    force: bool = False,
+    force_reason: str = "",
+    keep_worktree: bool = False,
+) -> dict[str, Any]:
+    if not execute:
+        if packet is not None:
+            raise ValueError("--packet requires --execute")
+        if config_path is not None:
+            raise ValueError("--config requires --execute")
+        if dock is not None:
+            raise ValueError("--dock requires --execute")
+        if force or force_reason.strip():
+            raise ValueError("--force requires --execute")
+        if keep_worktree:
+            raise ValueError("--keep-worktree requires --execute")
+    else:
+        if packet is None or not str(packet).strip():
+            raise ValueError("--execute requires --packet")
+        if config_path is not None and not str(config_path).strip():
+            raise ValueError("config path must not be empty")
+        effective_dock = "local" if dock is None else dock
+        if effective_dock not in {"local", "pr", "merge"}:
+            raise ValueError("dock must be local, pr, or merge")
+        if force and not force_reason.strip():
+            from .engine import RunError
+            raise RunError("--force requires --force-reason")
+
     target = Path(harbor_dir).resolve()
     ship, _ = load_ship_manifest(target)
     pack = compile_ship_to_pack(ship)
     trials = run_sea_trials(ship, target)
 
     binding_path = target / "harbor-binding.json"
+    if binding_path.is_symlink():
+        raise ValueError("harbor-binding.json must be a regular file")
     if binding_path.is_file():
-        binding = json.loads(binding_path.read_text(encoding="utf-8"))
-        unbound = [r for r, c in binding.get("engine_bindings", {}).items() if c.get("provider") == "UNBOUND"]
+        binding = json.loads(
+            binding_path.read_text(encoding="utf-8"),
+            parse_constant=_reject_non_finite,
+            parse_float=_parse_finite_float,
+        )
+        if not isinstance(binding, dict):
+            raise ValueError("harbor-binding.json must decode to an object")
+        engine_bindings = binding.get("engine_bindings", {})
+        if not isinstance(engine_bindings, dict):
+            raise ValueError("harbor-binding.json engine_bindings must be an object")
+        unbound: list[str] = []
+        for role, cfg in engine_bindings.items():
+            if not isinstance(cfg, dict):
+                raise ValueError(f"harbor-binding.json engine_bindings.{role} must be an object")
+            if cfg.get("provider") == "UNBOUND":
+                unbound.append(role)
         if unbound and not dry_run:
             raise ValueError(f"unbound engine_room roles: {', '.join(unbound)}")
 
-    return {
+    base_result: dict[str, Any] = {
         "ok": True,
         "mode": "dry_run" if dry_run else "ready",
         "ship_id": pack["id"],
         "vessel_class": ship["hull"]["vessel_class"],
         "harbor_dir": str(target),
         "sea_trials": trials,
+    }
+    if not execute:
+        return base_result
+
+    from .engine import run_formula
+
+    effective_config = Path(config_path) if config_path is not None else (target / "shipyard.toml")
+    sling_result = run_formula(
+        packet,
+        effective_config,
+        dock=effective_dock,
+        dry_run=dry_run,
+        force=force,
+        force_reason=force_reason,
+        keep_worktree=keep_worktree,
+        config_allow_default=False,
+    )
+    return {
+        **base_result,
+        "mode": "execute_dry_run" if dry_run else "executed",
+        "config_file": str(effective_config.resolve()),
+        "packet_file": str(Path(packet).resolve()),
+        "dock": effective_dock,
+        "sling": sling_result,
     }
