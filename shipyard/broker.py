@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import fnmatch
 import hashlib
 import json
 import math
 import os
+import posixpath
 import re
 import shutil
 import stat
@@ -71,7 +73,9 @@ def _strict_json_object_pairs(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
     return out
 
 
-def _reject_surrogates(value: Any) -> Any:
+def _reject_surrogates(value: Any, depth: int = 0) -> Any:
+    if depth > _MAX_YAML_DEPTH:
+        raise ValueError("YAML nesting depth exceeds limit")
     if isinstance(value, str):
         for ch in value:
             if 0xD800 <= ord(ch) <= 0xDFFF:
@@ -79,12 +83,12 @@ def _reject_surrogates(value: Any) -> Any:
         return value
     if isinstance(value, list):
         for item in value:
-            _reject_surrogates(item)
+            _reject_surrogates(item, depth + 1)
         return value
     if isinstance(value, dict):
         for k, v in value.items():
-            _reject_surrogates(k)
-            _reject_surrogates(v)
+            _reject_surrogates(k, depth + 1)
+            _reject_surrogates(v, depth + 1)
         return value
     return value
 
@@ -274,7 +278,9 @@ def _split_flow(inner: str) -> list[str]:
     return parts
 
 
-def _parse_scalar(raw: str) -> Any:
+def _parse_scalar(raw: str, depth: int = 0) -> Any:
+    if depth > _MAX_YAML_DEPTH:
+        raise ValueError("YAML nesting depth exceeds limit")
     val = raw.strip()
     if val == "":
         return ""
@@ -306,7 +312,7 @@ def _parse_scalar(raw: str) -> Any:
             return _strict_json_loads(val)
         except json.JSONDecodeError:
             inner = val[1:-1].strip()
-            return [_parse_scalar(x) for x in _split_flow(inner)] if inner else []
+            return [_parse_scalar(x, depth + 1) for x in _split_flow(inner)] if inner else []
     if val.startswith("{"):
         if len(val) < 2 or not val.endswith("}"):
             raise ValueError(f"invalid flow mapping: {val}")
@@ -326,7 +332,7 @@ def _parse_scalar(raw: str) -> Any:
                     k, v = split
                     if k in out:
                         raise ValueError(f"duplicate YAML mapping key: {k!r}")
-                    out[k] = _parse_scalar(v) if v != "" else None
+                    out[k] = _parse_scalar(v, depth + 1) if v != "" else None
             return out
     if re.fullmatch(r"[+-]?0[0-9]+", val):
         raise ValueError(f"ambiguous leading-zero integer literal is not allowed: {val}")
@@ -1125,13 +1131,27 @@ def commission_ship(package_dir: str | Path, dest: str | Path | None = None, for
     }
 
 
+def _normalize_rel_path(raw: str) -> str:
+    s = raw.replace("\\", "/").strip()
+    while s.startswith("./"):
+        s = s[2:]
+    s = s.lstrip("/")
+    if not s:
+        return ""
+    norm = posixpath.normpath(s)
+    return "" if norm == "." else norm
+
+
 def _path_matches_deny(target_file: str, deny_entry: str) -> bool:
-    tf = target_file.replace("\\", "/").lstrip("./")
-    dp = deny_entry.replace("\\", "/").lstrip("./").rstrip("/")
-    if not dp:
+    tf = _normalize_rel_path(target_file)
+    dp = _normalize_rel_path(deny_entry).rstrip("/")
+    if not tf or not dp:
         return False
-    if tf == dp or tf.startswith(dp + "/") or Path(tf).name == dp:
+    if tf == dp or tf.startswith(dp + "/") or posixpath.basename(tf) == dp:
         return True
+    if any(ch in dp for ch in "*?["):
+        if fnmatch.fnmatchcase(tf, dp) or fnmatch.fnmatchcase(posixpath.basename(tf), dp):
+            return True
     return False
 
 

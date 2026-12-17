@@ -150,6 +150,16 @@ def _snapshot_verifier_state(worktree: Path) -> dict[str, Any]:
                         gitdir_files[rel] = hashlib.sha256(fp.read_bytes()).hexdigest()
                     except OSError:
                         gitdir_files[rel] = "<unreadable>"
+            wt_gd_res = _git(worktree, "rev-parse", "--git-dir", check=False)
+            if wt_gd_res.returncode == 0 and wt_gd_res.stdout.strip():
+                wt_gd = Path(wt_gd_res.stdout.strip())
+                wt_gd = wt_gd.resolve() if wt_gd.is_absolute() else (worktree / wt_gd).resolve()
+                wt_cfg = wt_gd / "config.worktree"
+                if wt_cfg.is_file():
+                    try:
+                        gitdir_files["__worktree__/config.worktree"] = hashlib.sha256(wt_cfg.read_bytes()).hexdigest()
+                    except OSError:
+                        gitdir_files["__worktree__/config.worktree"] = "<unreadable>"
             for subdir in ("hooks", "info", "refs"):
                 sd = gd / subdir
                 if sd.is_dir():

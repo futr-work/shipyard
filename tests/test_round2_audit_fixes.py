@@ -485,6 +485,21 @@ class TestL1L2L3L5L6MiscFixes(unittest.TestCase):
         self.assertIn("--model", b["command"])
         self.assertIn("--model", v["command"])
 
+    def test_m4_deny_paths_handles_dotfiles_traversal_and_globs(self) -> None:
+        self.assertTrue(broker._path_matches_deny("config/.env", ".env"))
+        self.assertTrue(broker._path_matches_deny(".env", "./.env"))
+        self.assertFalse(broker._path_matches_deny("src/env", ".env"))
+        self.assertTrue(broker._path_matches_deny("a/../secrets/key.txt", "secrets"))
+        self.assertTrue(broker._path_matches_deny("certs/prod.pem", "*.pem"))
+
+    def test_l3_deep_flow_nesting_enforces_depth_limit(self) -> None:
+        deep_json_flow = "a: " + ("[" * 100) + "1" + ("]" * 100) + "\n"
+        with self.assertRaises(ValueError):
+            broker._parse_yaml_document(deep_json_flow)
+        deep_yaml_flow = "a: " + ("[" * 100) + "unquoted" + ("]" * 100) + "\n"
+        with self.assertRaises(ValueError):
+            broker._parse_yaml_document(deep_yaml_flow)
+
 
 if __name__ == "__main__":
     unittest.main()
