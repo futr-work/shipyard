@@ -18,6 +18,7 @@ from typing import Any
 from .adapters import scrubbed_env
 from .config import render_default_config
 from .logbook import Logbook
+from .compatibility import derive_tags
 
 SHIP_SCHEMA_ID = "https://futr.work/shipbroker/spec/schemas/ship.v1.schema.json"
 REQUIRED_SECTIONS = ("hull", "bridge", "engine_room", "rudder", "rigging", "cargo", "logbook", "sea_trials")
@@ -1012,7 +1013,7 @@ def _validate_ship_id(raw_id: Any) -> str:
     return raw_id
 
 
-def compile_ship_to_pack(ship: dict[str, Any]) -> dict[str, Any]:
+def compile_ship_to_pack(ship: dict[str, Any], package_dir: str | Path | None = None) -> dict[str, Any]:
     if ship.get("schema") != SHIP_SCHEMA_ID:
         raise ValueError(f"unsupported ship schema: {ship.get('schema')}")
     missing = [k for k in REQUIRED_SECTIONS if not isinstance(ship.get(k), dict)]
@@ -1044,6 +1045,7 @@ def compile_ship_to_pack(ship: dict[str, Any]) -> dict[str, Any]:
         accounts.append({"slot": slot["name"], "scope": scope})
     if "offline_workload" in ship:
         validate_offline_workload(ship["offline_workload"])
+    compatibility_tags = derive_tags(ship, package_dir)
     return {
         "id": ship_id,
         "version": hull["version"],
@@ -1056,6 +1058,7 @@ def compile_ship_to_pack(ship: dict[str, Any]) -> dict[str, Any]:
             "accounts": accounts,
         },
         "formulas": [f"{ship_id}.sea-trial"],
+        "compatibility_tags": compatibility_tags,
         "runtime_profile": {
             **({"offline_workload": ship["offline_workload"]} if "offline_workload" in ship else {}),
             "vessel_class": hull["vessel_class"],
@@ -1064,6 +1067,7 @@ def compile_ship_to_pack(ship: dict[str, Any]) -> dict[str, Any]:
             "engine_room": ship["engine_room"],
             "rudder": ship["rudder"],
             "logbook": ship["logbook"],
+            "compatibility_tags": compatibility_tags,
         },
     }
 
@@ -1093,7 +1097,7 @@ def run_sea_trials(ship: dict[str, Any], work_dir: Path) -> list[dict[str, Any]]
 def commission_ship(package_dir: str | Path, dest: str | Path | None = None, force: bool = False) -> dict[str, Any]:
     src = Path(package_dir).resolve()
     ship, manifest_path = load_ship_manifest(src)
-    pack = compile_ship_to_pack(ship)
+    pack = compile_ship_to_pack(ship, src)
     for forbidden_name in ("shipyard.toml", "harbor-binding.json", ".shipyard"):
         candidate = src / forbidden_name
         if candidate.exists() or candidate.is_symlink():
@@ -1330,7 +1334,7 @@ def launch_ship(
 
     target = Path(harbor_dir).resolve()
     ship, _ = load_ship_manifest(target)
-    pack = compile_ship_to_pack(ship)
+    pack = compile_ship_to_pack(ship, target)
 
     engine_room = ship.get("engine_room") if isinstance(ship.get("engine_room"), dict) else {}
     declared_roles = engine_room.get("roles", {})

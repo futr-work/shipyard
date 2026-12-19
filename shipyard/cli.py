@@ -94,6 +94,10 @@ def parser() -> argparse.ArgumentParser:
     commission.add_argument("--dest", default=None, help="Destination Harbor directory (default: .harbor/<ship_id>).")
     commission.add_argument("--force", action="store_true", help="Overwrite an existing Harbor directory.")
     commission.add_argument("--json", action="store_true", help="Emit structured JSON output.")
+    compatibility = sub.add_parser("compatibility", aliases=("compat",), help="Check Ship tags against a berth descriptor.")
+    compatibility.add_argument("package", help="Ship package directory containing ship.yaml or ship.json.")
+    compatibility.add_argument("--berth", required=True, help="JSON berth descriptor with provider and runtime.")
+    compatibility.add_argument("--json", action="store_true", help="Emit structured JSON output.")
     launch = sub.add_parser(
         "launch",
         help="Verify a commissioned Harbor (default ready/dry-run) or execute an Order via sy sling (--execute).",
@@ -212,6 +216,17 @@ def main(argv: list[str] | None = None) -> int:
             result = commission_ship(args.package, args.dest, args.force)
             output(result, args.json)
             return 0
+        if args.command in {"compatibility", "compat"}:
+            from .broker import _read_regular_text, _strict_json_loads, load_ship_manifest
+            from .compatibility import check_compatibility, derive_tags
+            berth_path = Path(args.berth)
+            if berth_path.is_symlink():
+                raise ValueError("berth descriptor must be a regular file")
+            berth = _strict_json_loads(_read_regular_text(berth_path))
+            ship, _ = load_ship_manifest(Path(args.package))
+            result = check_compatibility(derive_tags(ship, args.package), berth)
+            output(result, args.json)
+            return 0 if result["status"] != "incompatible" else 1
         if args.command == "launch":
             from .broker import launch_ship
             result = launch_ship(

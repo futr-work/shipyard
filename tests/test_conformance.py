@@ -70,6 +70,12 @@ class ConformanceTests(unittest.TestCase):
         self.assertEqual(rc.main(["--strict"]), 0)
         self.assertTrue(rc._validate_formula_toml(ROOT / "examples" / "formulas" / "feature-pr.toml") == [])
 
+    def test_formula_compatibility_tags_conform(self):
+        formula = self.example("formula")
+        self.assertEqual(rc.validate_document("formula", formula), [])
+        formula["compatibility_tags"] = ["provider:not-a-provider"]
+        self.assertTrue(rc.validate_document("formula", formula))
+
     def test_hygiene_fail_closed_and_extra_literals(self):
         with tempfile.TemporaryDirectory() as folder:
             base = Path(folder)

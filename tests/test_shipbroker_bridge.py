@@ -13,6 +13,7 @@ if str(ROOT) not in sys.path:
 
 from conformance import run_conformance
 from shipyard import broker
+from shipyard.compatibility import check_compatibility, derive_tags
 from shipyard.cli import main as sy_main
 
 
@@ -96,9 +97,25 @@ class ShipbrokerBridgeTests(unittest.TestCase):
             self.assertEqual(pack["id"], "sample-tugboat")
             self.assertEqual(pack["node_kind"], "ship")
             self.assertEqual(pack["runtime_profile"]["vessel_class"], "tugboat")
+            self.assertEqual(pack["compatibility_tags"], [])
 
             rc_launch = sy_main(["launch", str(harbor), "--dry-run", "--json"])
             self.assertEqual(rc_launch, 0)
+
+    def test_compatibility_derivation_and_statuses(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "wrangler.toml").write_text("name = 'worker'\n", encoding="utf-8")
+            self.assertEqual(derive_tags({}, root), ["provider:cloudflare", "runtime:workers"])
+            (root / "Dockerfile").write_text("FROM python:3.12\n", encoding="utf-8")
+            self.assertEqual(derive_tags({}, root), ["provider:cloudflare", "runtime:workers", "runtime:container"])
+            self.assertEqual(derive_tags({"compatibility_tags": ["provider:aws", "runtime:lambda"]}, root), ["provider:aws", "runtime:lambda"])
+        tags = ["provider:cloudflare", "runtime:workers"]
+        self.assertEqual(check_compatibility(tags, {"provider": "cloudflare", "runtime": "workers"})["status"], "compatible")
+        connector = check_compatibility(tags, {"provider": "aws", "runtime": "workers"})
+        self.assertEqual(connector["status"], "needs-connector")
+        self.assertEqual(connector["connector"], "universal:provider:cloudflare-to-aws")
+        self.assertEqual(check_compatibility(tags, {"provider": "aws", "runtime": "container"})["status"], "incompatible")
 
 
 class OfflineWorkloadTests(unittest.TestCase):

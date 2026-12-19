@@ -8,6 +8,7 @@
     "id": {"type": "string", "minLength": 1}, "version": {"type": "string", "minLength": 1},
     "node_kind": {"enum": ["meta_shipyard", "domain_shipyard", "ship"]},
     "required_capabilities": {"type": "array", "items": {"type": "string"}},
+    "compatibility_tags": {"type": "array", "uniqueItems": true, "items": {"type": "string", "pattern": "^(provider:(cloudflare|hetzner|aws|gcp|azure|fly|vercel|local|byob)|runtime:(workers|container|vm|lambda|cloud-run|node|python))$"}},
     "domain_assets": {"type": "object", "required": ["brand_kits", "styles", "templates", "accounts"], "properties": {
       "brand_kits": {"type": "array", "items": {"type": "object"}}, "styles": {"type": "array", "items": {"type": "object"}},
       "templates": {"type": "array", "items": {"type": "object"}}, "accounts": {"type": "array", "items": {"type": "object"}}
