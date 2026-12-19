@@ -8,7 +8,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-from .berth import BerthError
+from .berth import BerthError, missing_base_branch
 from .berth_join import BerthJoinError, HarborHttpError, join_berth
 from .config import render_default_config
 from .engine import RunError, run_formula
@@ -28,6 +28,7 @@ def parser() -> argparse.ArgumentParser:
     init = sub.add_parser("init", help="Scaffold shipyard.toml and initialize .shipyard/ state.")
     init.add_argument("--config", default=None, help="Target config file path (default: shipyard.toml).")
     init.add_argument("--force", action="store_true", help="Overwrite an existing config file.")
+    init.add_argument("--demo", action="store_true", help="Wire deterministic demo builder/verifier adapters (no model calls) so the quickstart runs end to end.")
     check = sub.add_parser("check", help="Validate Order Material Readiness, WIP cap, and cross-family config.")
     check.add_argument("--packet", required=True, help="Path to Order packet (.toml or .json).")
     check.add_argument("--config", default=None, help="Path to shipyard.toml.")
@@ -164,7 +165,7 @@ def main(argv: list[str] | None = None) -> int:
             target = Path(config_path)
             if target.exists() and not args.force:
                 raise RunError(f"refusing to overwrite {target}")
-            target.write_text(render_default_config(), encoding="utf-8")
+            target.write_text(render_default_config(demo=args.demo), encoding="utf-8")
             book = Logbook(Path(".shipyard"))
             book.close()
             output({"config": str(target), "logbook": ".shipyard/logbook.db"}, False)
@@ -187,10 +188,15 @@ def main(argv: list[str] | None = None) -> int:
                 book.close()
             if wip >= config["gates"]["max_wip"]:
                 errors.append("wip_cap: active work exceeds configured maximum")
-            if not config["adapters"]["builder"]["command"]:
-                errors.append("adapters.builder.command is empty")
-            if not config["adapters"]["verifier"]["command"]:
-                errors.append("adapters.verifier.command is empty")
+            for role in ("builder", "verifier"):
+                if not config["adapters"][role]["command"]:
+                    errors.append(
+                        f"adapters.{role}.command is empty; configure it in {config_path} "
+                        "or run `sy init --demo` for deterministic demo adapters"
+                    )
+            base_error = missing_base_branch(Path.cwd(), data["base_branch"])
+            if base_error:
+                errors.append(base_error)
             result = {"ok": not errors, "digest": digest, "task_id": data["task_id"], "base_branch": data["base_branch"], "wip_active": wip, "max_wip": config["gates"]["max_wip"], "errors": errors}
             output(result, args.json)
             return 0 if result["ok"] else 1

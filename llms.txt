@@ -42,6 +42,7 @@ shipyard/packet.py — packet loading, digesting, and Material Readiness validat
 shipyard/engine.py — bounded builder, verifier, and Dock Formula engine.
 shipyard/radar.py — bounded feed loading, inventory matching, and Radar persistence.
 shipyard/adapters.py — safe adapter command formatting and execution.
+shipyard/demo_adapter.py — deterministic, model-free demo builder/verifier wired by `sy init --demo` for the quickstart.
 shipyard/gates.py — fail-closed marker, WIP, and zone gates.
 shipyard/logbook.py — SQLite Logbook and memory.v1 operations.
 shipyard/projection.py — atomic projection.v1 Bridge snapshots.

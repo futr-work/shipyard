@@ -46,6 +46,25 @@ def _git(root: Path, *args: str, check: bool = True) -> subprocess.CompletedProc
     return subprocess.run(["git", *args], cwd=root, check=check, capture_output=True, text=True)
 
 
+def missing_base_branch(root: Path, base_branch: str) -> str | None:
+    """Return an actionable error when ``root`` is a git repo without ``base_branch``.
+
+    Returns ``None`` when the branch resolves to a commit or ``root`` is not a git work tree.
+    """
+    if _git(root, "rev-parse", "--is-inside-work-tree", check=False).returncode != 0:
+        return None
+    if _git(root, "rev-parse", "--verify", "--quiet", f"{base_branch}^{{commit}}", check=False).returncode == 0:
+        return None
+    current = _git(root, "symbolic-ref", "-q", "--short", "HEAD", check=False).stdout.strip()
+    hint = f"; the current branch is '{current}'" if current else ""
+    return (
+        f"base branch '{base_branch}' not found in {root}{hint}. "
+        "Set base_branch in the Order (or yard.base_branch in shipyard.toml) to an existing branch"
+        + (f", or rename it with `git branch -m {current} {base_branch}`" if current else "")
+        + "."
+    )
+
+
 class WorktreeBerth:
     """Local git worktree lane under ``<root>/.shipyard/worktrees/<run_id>``."""
 
@@ -57,6 +76,9 @@ class WorktreeBerth:
 
     def provision(self, run_id: str, base_branch: str, branch: str) -> LaneHandle:
         path = self.path_for(run_id)
+        missing = missing_base_branch(self.root, base_branch)
+        if missing:
+            raise BerthError(missing)
         path.parent.mkdir(parents=True, exist_ok=True)
         if _git(self.root, "show-ref", "--verify", "--quiet", f"refs/heads/{branch}", check=False).returncode == 0:
             raise BerthError(f"branch already exists: {branch} (left by an earlier run; delete it with `git branch -D {branch}` or use a new branch)")
@@ -100,6 +122,9 @@ class ContainerBerth(WorktreeBerth):
 
     def provision(self, run_id: str, base_branch: str, branch: str) -> LaneHandle:
         path = self.path_for(run_id)
+        missing = missing_base_branch(self.root, base_branch)
+        if missing:
+            raise BerthError(missing)
         path.parent.mkdir(parents=True, exist_ok=True)
         if _git(self.root, "show-ref", "--verify", "--quiet", f"refs/heads/{branch}", check=False).returncode == 0:
             raise BerthError(f"branch already exists: {branch} (left by an earlier run; delete it with `git branch -D {branch}` or use a new branch)")

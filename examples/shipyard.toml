@@ -11,6 +11,8 @@ zone_paths = []
 
 [adapters.builder]
 # Replace with a local executable that accepts SY_* environment variables.
+# The builder MUST commit its own changes on SY_BRANCH; uncommitted changes fail with unclean_worktree.
+# For a model-free end-to-end demo, run `sy init --demo` instead.
 # See examples/adapters/README.md for zero-dependency reference CLI adapters.
 # Use ABSOLUTE paths: adapters run with cwd set to the run worktree, so a relative script path will not be found.
 # Adapters get a scrubbed environment; list extra variable names to pass through with env_allow = ["MY_API_KEY"].

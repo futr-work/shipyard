@@ -428,7 +428,10 @@ def run_formula(
                 )
             _check_digest(packet_file, digest)
             if git(worktree, "status", "--porcelain").stdout.strip():
-                raise RunError("unclean_worktree: builder left uncommitted changes")
+                raise RunError(
+                    "unclean_worktree: builder left uncommitted changes; builder adapters must commit "
+                    "their own changes on the task branch before exiting (see examples/adapters/README.md)"
+                )
             current_ref = git(worktree, "symbolic-ref", "-q", "HEAD", check=False).stdout.strip()
             if current_ref != f"refs/heads/{packet['branch']}":
                 raise RunError(

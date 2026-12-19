@@ -35,7 +35,7 @@
 
 ---
 
-> **Agents:** if you were asked to get Shipyard running or inspect this repository, start with [`llms.txt`](llms.txt) and follow [Get it running](#get-it-running) step by step. You do not need to install third-party Python dependencies (`python3 >= 3.12` stdlib + SQLite3 is everything). You are done when `python3 conformance/run_conformance.py --strict`, `python3 conformance/check_hygiene.py`, and `bin/sy check --packet examples/packets/sample-order.toml --json` all exit `0`.
+> **Agents:** if you were asked to get Shipyard running or inspect this repository, start with [`llms.txt`](llms.txt) and follow [Get it running](#get-it-running) step by step. You do not need to install third-party Python dependencies (`python3 >= 3.12` stdlib + SQLite3 is everything). After `bin/sy init --demo`, you are done when `python3 conformance/run_conformance.py --strict`, `python3 conformance/check_hygiene.py`, and `bin/sy check --packet examples/packets/sample-order.toml --json` all exit `0`.
 
 ---
 
@@ -56,10 +56,12 @@ pip install -e .
 **2. Initialize a Shipyard configuration** in your repository:
 
 ```bash
-bin/sy init
+bin/sy init --demo
 ```
 
-This creates a starter `shipyard.toml` (see [`examples/shipyard.toml`](examples/shipyard.toml)) and prepares `.shipyard/` for isolated worktree berths, SQLite Logbook receipts, and read-only Bridge projections.
+This creates a starter `shipyard.toml` and prepares `.shipyard/` for isolated worktree berths, SQLite Logbook receipts, and read-only Bridge projections. `--demo` wires two deterministic, model-free adapters (`python3 -m shipyard.demo_adapter builder|verifier`, families `demo-builder` / `demo-verifier`) so the quickstart runs end to end; plain `bin/sy init` leaves the builder and verifier commands empty for you to fill in (see [`examples/shipyard.toml`](examples/shipyard.toml) and [`examples/adapters/`](examples/adapters/README.md)). Replace the demo adapters before doing real work.
+
+> **Base branch:** Orders default to `base_branch = "main"`. If your repository uses another default branch (for example `master`), set `base_branch` in the Order or `yard.base_branch` in `shipyard.toml`; `sy check` and `sy sling` report a missing base branch instead of failing inside `git worktree add`.
 
 **3. Validate an Order before dispatching any agent** (Material Readiness + WIP + family checks):
 
@@ -74,11 +76,13 @@ bin/sy check --packet examples/packets/sample-order.toml --json
 bin/sy sling --packet examples/packets/sample-order.toml --dock local --dry-run --json
 ```
 
-Once you configure `[adapters.builder]` and `[adapters.verifier]` in `shipyard.toml` (two distinct `family` values — see [Pluggable Crew & Advisor](#pluggable-crew--advisor)), run the full Builder &rarr; Pre-Outfit &rarr; Cross-Family Verifier &rarr; Dock voyage:
+With `[adapters.builder]` and `[adapters.verifier]` configured in `shipyard.toml` (two distinct `family` values — see [Pluggable Crew & Advisor](#pluggable-crew--advisor)), run the full Builder &rarr; Pre-Outfit &rarr; Cross-Family Verifier &rarr; Dock voyage:
 
 ```bash
 bin/sy sling --packet examples/packets/sample-order.toml --dock local
 ```
+
+> **Builders must commit their own changes.** The Builder runs inside the isolated Berth worktree on the Order's task branch and must `git commit` its work before exiting. Shipyard then requires a clean worktree and an advanced `HEAD`; uncommitted changes fail the run with `unclean_worktree`. The reference [`agy_builder.py`](examples/adapters/agy_builder.py) does this with `--auto-commit`.
 
 ## Shipbroker & Managed Harbor Integration (`sy commission`, `sy launch`, `sy berth join`)
 
