@@ -6,6 +6,7 @@ All notable changes to Shipyard are recorded here. Versions follow [Semantic Ver
 
 ### Added
 - Voyage gateway `POST /v1/fetch`: read-only, allowlisted web fetch for ships that declare `voyage.fetch` (`allow_domains`, `max_fetches`, `max_bytes`). Default deny; https/GET/port 443 only; no cookies or credentials; every hostname and redirect hop must match the allowlist and resolve only to public addresses, and the connection is pinned to the vetted address; per-run fetch and byte budgets; HTML stripped to size-capped text. Receipts list every fetch attempt (`fetches`: url, status, bytes, error) next to `model_bindings_used`, and the run summary names them. An `airgapped` hull may not declare fetch, and fetch requires `rudder.money_airgap: true` (futr-work/shipbroker#12).
+- `POST /v1/fetch` accepts an optional `focus` (research question or keywords). HTML→text now keeps headings (`## …`) and table rows (`| a | b |`). Pages longer than the 24k-char cap keep the headings and the passages that best match `focus` (keyword overlap; a table row brings its header row and section heading), in page order, with `[... N chars elided ...]` markers. Without `focus` the head is kept, as before. `focus` cannot change the allowlist or budgets (futr-work/shipbroker#14).
 
 ### Fixed
 - The voyage gateway defaults base URLs for known providers (`gemini`, `openai`, `anthropic`, `openrouter`); `<PROVIDER>_BASE_URL` still overrides (#53).
