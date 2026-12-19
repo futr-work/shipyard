@@ -1,0 +1,1 @@
+{"install": [], "verify": [["python3", "conformance/run_conformance.py", "--strict"], ["python3", "conformance/check_hygiene.py"], ["python3", "-m", "unittest", "discover", "-s", "tests", "-p", "test_*.py"]]}
