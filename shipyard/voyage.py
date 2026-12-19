@@ -18,7 +18,7 @@ and records every call so receipts report only models actually used.
 If the ship declares `voyage.fetch`, the same gateway also serves read-only,
 allowlisted web fetches (see shipyard.fetch):
 
-    POST /v1/fetch  {"url"}
+    POST /v1/fetch  {"url", "focus"?}   (focus steers passage selection on long pages)
     -> 200 {"status", "final_url", "content_type", "title", "text", "bytes", "truncated", "fetched_at"}
 
 Without `voyage.fetch` the route is refused (default deny). A hull that declares
@@ -39,7 +39,7 @@ from dataclasses import dataclass, field
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any, Mapping
 
-from .fetch import Fetcher, validate_fetch
+from .fetch import MAX_FOCUS_CHARS, Fetcher, validate_fetch
 
 ANTHROPIC_VERSION = "2023-06-01"
 MAX_CALL_TOKENS = 8192
@@ -312,9 +312,12 @@ class ModelGateway:
     def fetch(self, request: Any) -> tuple[int, dict[str, Any]]:
         if self.fetcher is None:
             return 403, {"error": "this ship declares no voyage.fetch; egress is denied"}
-        if not isinstance(request, dict) or set(request) != {"url"}:
-            return 400, {"error": "fetch request must be exactly {\"url\"}"}
-        return self.fetcher.fetch(request["url"])
+        if not isinstance(request, dict) or "url" not in request or not set(request) <= {"url", "focus"}:
+            return 400, {"error": "fetch request must be {\"url\"} with an optional \"focus\""}
+        focus = request.get("focus", "")
+        if not isinstance(focus, str) or len(focus) > MAX_FOCUS_CHARS:
+            return 400, {"error": f"focus must be a string of at most {MAX_FOCUS_CHARS} chars"}
+        return self.fetcher.fetch(request["url"], focus)
 
     def fetches(self) -> list[dict[str, Any]]:
         """Every fetch attempt (url, status, bytes, error), for the receipt."""

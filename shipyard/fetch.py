@@ -8,8 +8,12 @@ A ship may declare `voyage.fetch` in its local ship.yaml:
         max_fetches: 6                                      # per run, attempts count
         max_bytes: 2000000                                  # per run, body bytes read
 
-The voyage then calls `POST /v1/fetch {"url"}` on its gateway and receives
+The voyage then calls `POST /v1/fetch {"url", "focus"?}` on its gateway and receives
 `{status, final_url, content_type, title, text, bytes, truncated, fetched_at}`.
+HTML keeps headings (`## ...`) and table rows (`| a | b |`). Text longer than
+MAX_TEXT_CHARS is cut to the head, or, when `focus` (the research question or
+keywords) is given, to the headings plus the passages that best match it, in page
+order, with elisions marked.
 
 Default deny: no `voyage.fetch`, no egress. When declared: https only, GET only,
 port 443 only, no cookies/auth/credentials in URLs, every hostname (including each
@@ -41,6 +45,7 @@ MAX_TEXT_CHARS = 24_000
 MAX_REDIRECTS = 5
 FETCH_TIMEOUT = 15.0
 MAX_URL_CHARS = 2048
+MAX_FOCUS_CHARS = 2000
 USER_AGENT = "Shipyard-Berth-Fetch/0.7 (+https://futr.work; read-only)"
 TEXT_TYPES = {
     "text/html", "application/xhtml+xml", "text/plain", "text/markdown",
@@ -123,9 +128,12 @@ CONNECT: Callable[[str, str, float], http.client.HTTPConnection] = pinned_https_
 
 
 class _TextExtractor(HTMLParser):
+    """HTML -> text that keeps structure a reader needs: headings as `#` lines, table rows as `| a | b |`."""
+
     SKIP = {"script", "style", "noscript", "svg", "template", "iframe", "object", "canvas"}
-    BLOCK = {"p", "div", "br", "li", "ul", "ol", "tr", "table", "section", "article", "header", "footer",
-             "h1", "h2", "h3", "h4", "h5", "h6", "pre", "blockquote", "dt", "dd", "hr", "main", "nav"}
+    BLOCK = {"p", "div", "br", "li", "ul", "ol", "table", "section", "article", "header", "footer",
+             "pre", "blockquote", "dt", "dd", "hr", "main", "nav", "thead", "tbody", "tfoot", "caption"}
+    HEADINGS = {"h1": 1, "h2": 2, "h3": 3, "h4": 4, "h5": 5, "h6": 6}
 
     def __init__(self) -> None:
         super().__init__(convert_charrefs=True)
@@ -133,12 +141,38 @@ class _TextExtractor(HTMLParser):
         self.title: list[str] = []
         self._skip = 0
         self._in_title = False
+        self._row: list[str] | None = None   # cells of the open <tr>
+        self._cell: list[str] | None = None  # text of the open <td>/<th>
+
+    def _close_cell(self) -> None:
+        if self._cell is not None and self._row is not None:
+            self._row.append(" ".join("".join(self._cell).split()).replace("|", "/"))
+        self._cell = None
+
+    def _close_row(self) -> None:
+        self._close_cell()
+        if self._row and any(self._row):
+            self.parts.append("\n| " + " | ".join(self._row) + " |\n")
+        self._row = None
 
     def handle_starttag(self, tag: str, attrs: Any) -> None:
         if tag in self.SKIP:
             self._skip += 1
         elif tag == "title":
             self._in_title = True
+        elif tag == "tr":
+            self._close_row()
+            self._row = []
+        elif tag in ("td", "th"):
+            if self._row is None:
+                self._row = []
+            self._close_cell()
+            self._cell = []
+        elif self._cell is not None:
+            if tag in self.BLOCK:
+                self._cell.append(" ")
+        elif tag in self.HEADINGS:
+            self.parts.append("\n" + "#" * self.HEADINGS[tag] + " ")
         elif tag in self.BLOCK:
             self.parts.append("\n")
 
@@ -147,27 +181,129 @@ class _TextExtractor(HTMLParser):
             self._skip -= 1
         elif tag == "title":
             self._in_title = False
-        elif tag in self.BLOCK:
+        elif tag in ("td", "th"):
+            self._close_cell()
+        elif tag in ("tr", "table"):
+            self._close_row()
+        elif self._cell is None and (tag in self.BLOCK or tag in self.HEADINGS):
             self.parts.append("\n")
 
     def handle_data(self, data: str) -> None:
         if self._skip:
             return
-        (self.title if self._in_title else self.parts).append(data)
+        if self._in_title:
+            self.title.append(data)
+        elif self._cell is not None:
+            self._cell.append(data)
+        else:
+            self.parts.append(data)
 
 
 def html_to_text(html: str) -> tuple[str, str]:
-    """Strip markup to readable text. Returns (title, text)."""
+    """Strip markup to readable text, keeping headings and table rows. Returns (title, text)."""
     parser = _TextExtractor()
     try:
         parser.feed(html)
         parser.close()
+        parser._close_row()
     except Exception:  # malformed markup is data, not an error
         pass
     title = " ".join("".join(parser.title).split())
     lines = [" ".join(line.split()) for line in "".join(parser.parts).splitlines()]
-    text = "\n".join(line for line in lines if line)
+    text = "\n".join(line for line in lines if line and not re.fullmatch(r"#+", line))
     return title[:300], text
+
+
+_STOPWORDS = frozenset(
+    "the and for with that this what how are is of to in on a an or be by it as at do does from which when "
+    "should would could can will into about than then them they their there these those its our your you "
+    "most more much many matter matters stay within".split()
+)
+
+
+def _terms(text: str) -> set[str]:
+    return {w for w in re.findall(r"[a-z0-9]+", text.lower()) if len(w) > 2 and w not in _STOPWORDS}
+
+
+def select_passages(text: str, focus: str, cap: int) -> str:
+    """Fit `text` into `cap` chars. Without focus: the head, as before. With focus: the
+    headings plus the lines sharing the most words with `focus`, kept in document order,
+    with each gap marked `[... N chars elided ...]`. A table row brings its header row and
+    nearest heading along, so a picked number keeps its column names and section."""
+    terms = _terms(focus or "")
+    if len(text) <= cap:
+        return text
+    if not terms:
+        return text[:cap]
+    lines = text.split("\n")
+    heading_of: list[int] = []
+    table_head_of: list[int] = []
+    last_heading, table_start = -1, -1
+    for i, line in enumerate(lines):
+        if line.startswith("#"):
+            last_heading = i
+        is_row = line.startswith("| ")
+        if is_row and not (i > 0 and lines[i - 1].startswith("| ")):
+            table_start = i
+        heading_of.append(last_heading)
+        table_head_of.append(table_start if is_row else -1)
+
+    def overlap(i: int) -> int:
+        return len(terms & _terms(lines[i])) if i >= 0 else 0
+
+    scores = []
+    for i in range(len(lines)):
+        own = overlap(i)
+        context = overlap(heading_of[i]) + overlap(table_head_of[i])
+        scores.append(own * 2 + context if own or table_head_of[i] >= 0 else 0)
+
+    picked: set[int] = set()
+    budget = cap - 200  # room for elision markers' slack
+    used = 0
+
+    def take(i: int) -> bool:
+        nonlocal used
+        if i < 0 or i in picked:
+            return True
+        cost = len(lines[i]) + 1 + 40  # line + worst-case share of an elision marker
+        if used + cost > budget:
+            return False
+        picked.add(i)
+        used += cost
+        return True
+
+    # The opening lines (title, intro) orient the reader; keep a little of them.
+    for i in range(len(lines)):
+        if used > cap // 20 or not take(i):
+            break
+    # Headings form the page outline; keep them while they cost at most a fifth of the cap.
+    for i, line in enumerate(lines):
+        if line.startswith("#") and used < cap // 5:
+            take(i)
+    for i in sorted(range(len(lines)), key=lambda i: (-scores[i], i)):
+        if scores[i] == 0:
+            break
+        for j in (heading_of[i], table_head_of[i], i):
+            if not take(j):
+                break
+    # Spend any room left on the page from the top, so short focus matches still return a full read.
+    for i in range(len(lines)):
+        if not take(i):
+            break
+
+    out: list[str] = []
+    gap = 0
+    for i, line in enumerate(lines):
+        if i in picked:
+            if gap:
+                out.append(f"[... {gap} chars elided ...]")
+                gap = 0
+            out.append(line)
+        else:
+            gap += len(line) + 1
+    if gap:
+        out.append(f"[... {gap} chars elided ...]")
+    return "\n".join(out)[:cap]
 
 
 def _decode(body: bytes, content_type_header: str) -> str:
@@ -239,8 +375,11 @@ class Fetcher:
             raise FetchRefused(403, f"{host} resolves to a non-public address")
         return addrs[0]
 
-    def fetch(self, url: Any) -> tuple[int, dict[str, Any]]:
-        """Fetch one URL under the policy. Returns (gateway HTTP code, payload)."""
+    def fetch(self, url: Any, focus: str = "") -> tuple[int, dict[str, Any]]:
+        """Fetch one URL under the policy. Returns (gateway HTTP code, payload).
+
+        `focus` (the research question / keywords) only steers which passages of a long
+        page are returned; it never touches the allowlist, budgets or the request sent."""
         record: dict[str, Any] = {"url": str(url)[:MAX_URL_CHARS], "status": None, "bytes": 0}
         with self._lock:
             if self._attempts >= self._max_fetches:
@@ -249,7 +388,7 @@ class Fetcher:
                 return 429, {"error": "voyage.fetch.max_bytes exhausted"}
             self._attempts += 1
         try:
-            payload = self._fetch(url, record)
+            payload = self._fetch(url, record, focus)
         except FetchRefused as exc:
             record["error"] = exc.reason
             self._log(record)
@@ -261,7 +400,7 @@ class Fetcher:
         with self._lock:
             self.records.append(record)
 
-    def _fetch(self, url: Any, record: dict[str, Any]) -> dict[str, Any]:
+    def _fetch(self, url: Any, record: dict[str, Any], focus: str = "") -> dict[str, Any]:
         current = url
         for _hop in range(MAX_REDIRECTS + 1):
             parts = self._check_url(current)
@@ -308,7 +447,7 @@ class Fetcher:
             else:
                 title, text = "", raw.strip()
             if len(text) > MAX_TEXT_CHARS:
-                text, truncated = text[:MAX_TEXT_CHARS], True
+                text, truncated = select_passages(text, focus, MAX_TEXT_CHARS), True
             return {
                 "status": status, "final_url": current, "content_type": ctype, "title": title,
                 "text": text, "bytes": len(body), "truncated": truncated, "fetched_at": fetched_at,
