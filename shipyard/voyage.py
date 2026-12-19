@@ -14,6 +14,15 @@ The gateway maps the engine_room role to the commissioned engine binding,
 resolves the provider key from berth-local secrets/env only, enforces the
 hull token budget, offers text completion only (no tools, no billing surface),
 and records every call so receipts report only models actually used.
+
+If the ship declares `voyage.fetch`, the same gateway also serves read-only,
+allowlisted web fetches (see shipyard.fetch):
+
+    POST /v1/fetch  {"url"}
+    -> 200 {"status", "final_url", "content_type", "title", "text", "bytes", "truncated", "fetched_at"}
+
+Without `voyage.fetch` the route is refused (default deny). A hull that declares
+`containment: airgapped` may not declare fetch.
 """
 
 from __future__ import annotations
@@ -30,12 +39,15 @@ from dataclasses import dataclass, field
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any, Mapping
 
+from .fetch import Fetcher, validate_fetch
+
 ANTHROPIC_VERSION = "2023-06-01"
 MAX_CALL_TOKENS = 8192
 MAX_REQUEST_BYTES = 256 * 1024
 PROVIDER_TIMEOUT = 120.0
 DEFAULT_BASE_URLS = {
     "anthropic": "https://api.anthropic.com",
+    "gemini": "https://generativelanguage.googleapis.com/v1beta/openai",
     "openai": "https://api.openai.com/v1",
     "openrouter": "https://openrouter.ai/api/v1",
 }
@@ -49,8 +61,8 @@ class VoyageError(RuntimeError):
 
 def validate_voyage(value: Any, manifest: Mapping[str, Any]) -> dict[str, Any]:
     """Validate a local `voyage` block (mirror of shipbroker conformance)."""
-    if not isinstance(value, dict) or "entrypoint" not in value or not set(value) <= {"entrypoint", "timeout_seconds"}:
-        raise VoyageError("voyage allows only entrypoint and timeout_seconds")
+    if not isinstance(value, dict) or "entrypoint" not in value or not set(value) <= {"entrypoint", "timeout_seconds", "fetch"}:
+        raise VoyageError("voyage allows only entrypoint, timeout_seconds and fetch")
     argv = value["entrypoint"]
     if not isinstance(argv, list) or not 1 <= len(argv) <= 32 or any(
         not isinstance(a, str) or not _ARG_RE.fullmatch(a) for a in argv
@@ -61,6 +73,17 @@ def validate_voyage(value: Any, manifest: Mapping[str, Any]) -> dict[str, Any]:
     if "offline_workload" in manifest:
         raise VoyageError("voyage and offline_workload are mutually exclusive")
     hull = manifest.get("hull") if isinstance(manifest.get("hull"), dict) else {}
+    fetch = None
+    if "fetch" in value:
+        try:
+            fetch = validate_fetch(value["fetch"])
+        except ValueError as exc:
+            raise VoyageError(str(exc)) from exc
+        if hull.get("containment") == "airgapped":
+            raise VoyageError("voyage.fetch is egress: an airgapped hull cannot declare it")
+        rudder = manifest.get("rudder") if isinstance(manifest.get("rudder"), dict) else {}
+        if rudder.get("money_airgap") is not True:
+            raise VoyageError("voyage.fetch ingests untrusted web content: rudder.money_airgap must be true")
     limits = hull.get("limits") if isinstance(hull.get("limits"), dict) else {}
     max_run = limits.get("max_run_seconds")
     max_run = max_run if isinstance(max_run, int) and not isinstance(max_run, bool) and max_run > 0 else 300
@@ -82,6 +105,7 @@ def validate_voyage(value: Any, manifest: Mapping[str, Any]) -> dict[str, Any]:
         "token_budget": budget,
         "outputs": outputs,
         "roles": sorted(roles),
+        "fetch": fetch,
     }
 
 
@@ -227,11 +251,14 @@ class ModelGateway:
     bindings: Mapping[str, Any]
     local_values: Mapping[str, str]
     token_budget: int
+    fetch_policy: Mapping[str, Any] | None = None
     usage: dict[str, dict[str, int]] = field(default_factory=dict)
     errors: list[str] = field(default_factory=list)
 
     def __post_init__(self) -> None:
         self.token: str = _new_gateway_token()
+        # Frozen at construction from the local commissioned manifest; voyage requests cannot change it.
+        self.fetcher: Fetcher | None = Fetcher(dict(self.fetch_policy)) if self.fetch_policy else None
         self._lock = threading.Lock()
         self._spent = 0
         self._server: ThreadingHTTPServer | None = None
@@ -282,6 +309,17 @@ class ModelGateway:
             return 502, {"error": f"{role} model returned no text"}
         return 200, {"text": text, "usage": {"input_tokens": tokens_in, "output_tokens": tokens_out}}
 
+    def fetch(self, request: Any) -> tuple[int, dict[str, Any]]:
+        if self.fetcher is None:
+            return 403, {"error": "this ship declares no voyage.fetch; egress is denied"}
+        if not isinstance(request, dict) or set(request) != {"url"}:
+            return 400, {"error": "fetch request must be exactly {\"url\"}"}
+        return self.fetcher.fetch(request["url"])
+
+    def fetches(self) -> list[dict[str, Any]]:
+        """Every fetch attempt (url, status, bytes, error), for the receipt."""
+        return [dict(r) for r in self.fetcher.records] if self.fetcher is not None else []
+
     def models_used(self) -> dict[str, dict[str, Any]]:
         """Only roles that actually reached a model, with honest token counts."""
         used: dict[str, dict[str, Any]] = {}
@@ -305,7 +343,7 @@ class ModelGateway:
                 length = int(self.headers.get("Content-Length") or 0)
                 if self.headers.get("Authorization") != f"Bearer {gateway.token}":
                     code, payload = 401, {"error": "invalid gateway token"}
-                elif self.path != "/v1/complete":
+                elif self.path not in ("/v1/complete", "/v1/fetch"):
                     pass
                 elif not 0 < length <= MAX_REQUEST_BYTES:
                     code, payload = 413, {"error": "request too large"}
@@ -314,7 +352,8 @@ class ModelGateway:
                         body = json.loads(self.rfile.read(length).decode("utf-8"))
                     except ValueError:
                         body = None
-                    code, payload = gateway.complete(body)
+                    handler = gateway.complete if self.path == "/v1/complete" else gateway.fetch
+                    code, payload = handler(body)
                 raw = json.dumps(payload).encode("utf-8")
                 self.send_response(code)
                 self.send_header("Content-Type", "application/json")

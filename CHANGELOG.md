@@ -2,6 +2,14 @@
 
 All notable changes to Shipyard are recorded here. Versions follow [Semantic Versioning](https://semver.org/); each release is a `vX.Y.Z` git tag, installable with `pip install "git+https://github.com/futr-work/shipyard@vX.Y.Z"`.
 
+## [Unreleased]
+
+### Added
+- Voyage gateway `POST /v1/fetch`: read-only, allowlisted web fetch for ships that declare `voyage.fetch` (`allow_domains`, `max_fetches`, `max_bytes`). Default deny; https/GET/port 443 only; no cookies or credentials; every hostname and redirect hop must match the allowlist and resolve only to public addresses, and the connection is pinned to the vetted address; per-run fetch and byte budgets; HTML stripped to size-capped text. Receipts list every fetch attempt (`fetches`: url, status, bytes, error) next to `model_bindings_used`, and the run summary names them. An `airgapped` hull may not declare fetch, and fetch requires `rudder.money_airgap: true` (futr-work/shipbroker#12).
+
+### Fixed
+- The voyage gateway defaults base URLs for known providers (`gemini`, `openai`, `anthropic`, `openrouter`); `<PROVIDER>_BASE_URL` still overrides (#53).
+
 ## [0.6.0] - 2026-12-19
 
 The package version now matches the release tag. Before this release `pyproject.toml`, `shipyard.__version__` and the README badge all said `0.3.0`, even on the `v0.3.1` through `v0.5.0` tags.
