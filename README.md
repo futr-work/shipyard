@@ -9,7 +9,7 @@
 <sub>Software factories stop at <code>git merge</code>. Shipyard freezes the contracts, fail-closed gates, cross-family verification, airgapped Radar, and Logbook memory so any coding agent crew can build and scale recursive autonomous systems.</sub>
 
 <p>
-  <a href="pyproject.toml"><img src="https://img.shields.io/badge/version-v0.3.0-38bdf8?style=flat-square" alt="Version v0.3.0"></a>
+  <a href="pyproject.toml"><img src="https://img.shields.io/badge/version-v0.6.0-38bdf8?style=flat-square" alt="Version v0.6.0"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-34d399?style=flat-square" alt="MIT License"></a>
   <a href="pyproject.toml"><img src="https://img.shields.io/badge/python-3.12%2B-60a5fa?style=flat-square&logo=python&logoColor=white" alt="Python 3.12+"></a>
   <a href="pyproject.toml"><img src="https://img.shields.io/badge/dependencies-0-fbbf24?style=flat-square" alt="Zero External Dependencies"></a>
@@ -52,6 +52,18 @@ cd shipyard
 # Optional: expose `sy` globally in your environment, or invoke `./bin/sy` directly
 pip install -e .
 ```
+
+**Pinned install (no clone).** Install a tagged release straight from GitHub so every machine runs the same `sy`:
+
+```bash
+pip install "git+https://github.com/futr-work/shipyard@v0.6.0"
+
+# uv equivalents
+uv tool install "git+https://github.com/futr-work/shipyard@v0.6.0"   # isolated `sy` on PATH
+uv pip install "git+https://github.com/futr-work/shipyard@v0.6.0"    # into the active environment
+```
+
+Pin a tag (`@vX.Y.Z`), not `@main`. Release notes are in [`CHANGELOG.md`](CHANGELOG.md).
 
 **2. Initialize a Shipyard configuration** in your repository:
 
