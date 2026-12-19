@@ -1009,6 +1009,8 @@ def execute_job_locally(
             },
             "output_summary": summary,
         }
+        if gateway is not None and gateway.fetcher is not None:
+            receipt["fetches"] = gateway.fetches()
         if status == "accepted" and voyage_state["outputs"]:
             receipt["outputs"] = voyage_state["outputs"]
         return receipt
@@ -1058,7 +1060,9 @@ def execute_job_locally(
             def after_commands(lane: Path) -> tuple[int, str]:
                 voyage_state["trials_ok"] = True  # only reached after every sea-trial command exited 0
                 removed = _scrub_deny_paths(lane, rudder.get("deny_paths", []))
-                gateway = ModelGateway(plan["roles"], bindings, provider_values, plan["token_budget"])
+                gateway = ModelGateway(
+                    plan["roles"], bindings, provider_values, plan["token_budget"], fetch_policy=plan["fetch"],
+                )
                 voyage_state["gateway"] = gateway
                 known_secrets.append(gateway.token)
                 with gateway:
@@ -1069,6 +1073,16 @@ def execute_job_locally(
                     )
                 lines = [f"voyage: removed deny_paths {removed}"] if removed else []
                 lines += [f"voyage gateway: {err}" for err in gateway.errors]
+                fetch_note = ""
+                if gateway.fetcher is not None:
+                    records = gateway.fetches()
+                    ok = sum(1 for r in records if r.get("status") == 200 and "error" not in r)
+                    fetch_note = f"; fetches: {ok}/{len(records)} ok, {gateway.fetcher.bytes_used} bytes"
+                    lines += [
+                        f"fetch {r.get('status') or '-'} {r.get('bytes', 0)}B {r['url']}"
+                        + (f" ({r['error']})" if r.get("error") else "")
+                        for r in records
+                    ]
                 if proc.stderr:
                     lines.append(proc.stderr.rstrip())
                 if proc.returncode != 0:
@@ -1082,7 +1096,7 @@ def execute_job_locally(
                 voyage_state["outputs"] = outputs
                 calls = ", ".join(f"{r}x{u['calls']}" for r, u in sorted(gateway.usage.items()))
                 sizes = ", ".join(f"{k} ({len(v)} chars)" for k, v in outputs.items())
-                lines.append(f"voyage ok: {sizes}; model calls: {calls or 'none'}")
+                lines.append(f"voyage ok: {sizes}; model calls: {calls or 'none'}{fetch_note}")
                 return 0, "\n".join(lines) + "\n"
 
         exit_code, raw_output, container_id, container_cleaned = _execute_in_lane(

@@ -143,6 +143,27 @@ class VoyageContractTests(unittest.TestCase):
         with self.assertRaisesRegex(VoyageError, "BASE_URL"):
             resolve_route({"provider": "unknown-co", "model": "m"}, {"UNKNOWN_CO_API_KEY": "k"})
 
+    def test_known_providers_default_base_urls_and_env_override(self) -> None:
+        # shipyard#53: a berth with only GEMINI_API_KEY must not need GEMINI_BASE_URL.
+        expected = {
+            "gemini": ("openai_compatible", "https://generativelanguage.googleapis.com/v1beta/openai"),
+            "openai": ("openai_compatible", "https://api.openai.com/v1"),
+            "anthropic": ("anthropic", "https://api.anthropic.com"),
+            "openrouter": ("openai_compatible", "https://openrouter.ai/api/v1"),
+        }
+        for provider, (kind, base) in expected.items():
+            prefix = provider.upper()
+            with self.subTest(provider=provider):
+                route = resolve_route({"provider": provider, "model": "m"}, {f"{prefix}_API_KEY": "k"})
+                self.assertEqual((route.kind, route.base_url), (kind, base))
+                override = resolve_route(
+                    {"provider": provider, "model": "m"},
+                    {f"{prefix}_API_KEY": "k", f"{prefix}_BASE_URL": "https://proxy.example.org/v1/"},
+                )
+                self.assertEqual(override.base_url, "https://proxy.example.org/v1")
+        route = resolve_route({"provider": "Gemini", "model": "m"}, {"GEMINI_API_KEY": "k"})
+        self.assertEqual(route.base_url, expected["gemini"][1])
+
 
 class GatewayTests(unittest.TestCase):
     def setUp(self) -> None:
