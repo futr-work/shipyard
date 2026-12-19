@@ -1,0 +1,14 @@
+{
+  "provider_examples": [
+    "provider:cloudflare", "provider:hetzner", "provider:aws",
+    "provider:gcp", "provider:azure", "provider:fly",
+    "provider:vercel", "provider:local", "provider:byob"
+  ],
+  "runtime_examples": [
+    "runtime:workers", "runtime:container", "runtime:vm", "runtime:lambda",
+    "runtime:cloud-run", "runtime:node", "runtime:python"
+  ],
+  "ship_yaml": {
+    "tags": ["provider:hetzner", "runtime:container"]
+  }
+}

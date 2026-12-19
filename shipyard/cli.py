@@ -94,6 +94,10 @@ def parser() -> argparse.ArgumentParser:
     commission.add_argument("--dest", default=None, help="Destination Harbor directory (default: .harbor/<ship_id>).")
     commission.add_argument("--force", action="store_true", help="Overwrite an existing Harbor directory.")
     commission.add_argument("--json", action="store_true", help="Emit structured JSON output.")
+    compatibility = sub.add_parser("compatibility", help="Report Ship compatibility with a berth descriptor.")
+    compatibility.add_argument("package", help="Ship package or commissioned Harbor directory.")
+    compatibility.add_argument("--berth", required=True, help="JSON berth descriptor, or path to one.")
+    compatibility.add_argument("--json", action="store_true", help="Emit structured JSON output.")
     launch = sub.add_parser(
         "launch",
         help="Verify a commissioned Harbor (default ready/dry-run) or execute an Order via sy sling (--execute).",
@@ -210,6 +214,16 @@ def main(argv: list[str] | None = None) -> int:
         if args.command == "commission":
             from .broker import commission_ship
             result = commission_ship(args.package, args.dest, args.force)
+            output(result, args.json)
+            return 0
+        if args.command == "compatibility":
+            from .broker import load_ship_manifest
+            from .compatibility import check_compatibility, derive_tags
+            package = Path(args.package)
+            ship, _ = load_ship_manifest(package)
+            berth_path = Path(args.berth)
+            berth = json.loads(berth_path.read_text(encoding="utf-8")) if berth_path.exists() else json.loads(args.berth)
+            result = check_compatibility(derive_tags(ship, package), berth)
             output(result, args.json)
             return 0
         if args.command == "launch":

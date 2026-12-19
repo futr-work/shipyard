@@ -14,6 +14,18 @@ channels, orders, hails, captain gate decisions, and emergency all-stop events.
 `node` and `projection` support a canonical dual-coordinate `datum` (`geo` +
 `chart`) binding physical placement to logical chart hierarchy.
 
+### Ship compatibility tags
+
+Shipbroker `ship.yaml` and Formula documents may carry a `tags` array containing
+at most one provider and one runtime tag. The vocabulary is deliberately closed:
+`provider:cloudflare|hetzner|aws|gcp|azure|fly|vercel|local|byob` and
+`runtime:workers|container|vm|lambda|cloud-run|node|python`. `sy commission`
+derives missing tags from `wrangler.toml` (Cloudflare Workers), `Dockerfile`
+(containers), and deployment/berth descriptors. A declared tag for a category
+overrides that inferred category. `sy compatibility` compares those tags with a
+berth descriptor and returns `compatible`, `needs-connector` (including the
+named `universal:provider:A<->provider:B` connector), or `incompatible`.
+
 All contracts are Draft 2020-12 JSON Schemas. Implementations may use other
 representations internally, but interchange uses these durable shapes. Unknown
 input remains data until a gate and an independent verifier turn it into an

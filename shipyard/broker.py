@@ -1018,6 +1018,8 @@ def compile_ship_to_pack(ship: dict[str, Any]) -> dict[str, Any]:
     missing = [k for k in REQUIRED_SECTIONS if not isinstance(ship.get(k), dict)]
     if missing:
         raise ValueError(f"ship manifest missing sections: {', '.join(missing)}")
+    from .compatibility import derive_tags, validate_tags
+
     hull = ship["hull"]
     rigging = ship["rigging"]
     ship_id = _validate_ship_id(hull.get("id"))
@@ -1044,6 +1046,7 @@ def compile_ship_to_pack(ship: dict[str, Any]) -> dict[str, Any]:
         accounts.append({"slot": slot["name"], "scope": scope})
     if "offline_workload" in ship:
         validate_offline_workload(ship["offline_workload"])
+    tags = validate_tags(ship.get("tags", [])) if "tags" in ship else derive_tags(ship)
     return {
         "id": ship_id,
         "version": hull["version"],
@@ -1057,6 +1060,7 @@ def compile_ship_to_pack(ship: dict[str, Any]) -> dict[str, Any]:
         },
         "formulas": [f"{ship_id}.sea-trial"],
         "runtime_profile": {
+            "tags": tags,
             **({"offline_workload": ship["offline_workload"]} if "offline_workload" in ship else {}),
             "vessel_class": hull["vessel_class"],
             "containment": hull["containment"],
@@ -1093,6 +1097,9 @@ def run_sea_trials(ship: dict[str, Any], work_dir: Path) -> list[dict[str, Any]]
 def commission_ship(package_dir: str | Path, dest: str | Path | None = None, force: bool = False) -> dict[str, Any]:
     src = Path(package_dir).resolve()
     ship, manifest_path = load_ship_manifest(src)
+    from .compatibility import derive_tags
+    ship = dict(ship)
+    ship["tags"] = derive_tags(ship, src)
     pack = compile_ship_to_pack(ship)
     for forbidden_name in ("shipyard.toml", "harbor-binding.json", ".shipyard"):
         candidate = src / forbidden_name
@@ -1141,6 +1148,7 @@ def commission_ship(package_dir: str | Path, dest: str | Path | None = None, for
         "ok": True,
         "ship_id": ship_id,
         "vessel_class": ship["hull"]["vessel_class"],
+        "tags": pack["runtime_profile"]["tags"],
         "harbor_dir": str(target),
         "pack_file": str(target / "pack.v1.json"),
         "sea_trials": trials,

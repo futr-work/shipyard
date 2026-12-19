@@ -366,6 +366,7 @@ Run via `./bin/sy` (zero install) or `sy` (after `pip install -e .`):
 | `sy projection export\|radar\|wake\|course [--limit N] [--json]` | Export read-only Bridge projection, Radar, Wake, or Course documents. |
 | `sy radar scan --feed URI_OR_PATH --inventory FILE [--emit-orders-dir DIR] [--allow-remote] [--json]` | Match bounded JSON/Atom/RSS feeds against inventory; emit Tier 1–2 Orders or Tier 3 Drydock briefs. |
 | `sy commission PACKAGE [--dest DIR] [--force] [--json]` | Validate a Shipbroker `ship.v1` package (`ship.yaml`/`ship.yml`/`ship.json`), rerun Sea Trials, compile `pack.v1.json`, and record a Logbook receipt. |
+| `sy compatibility PACKAGE --berth JSON_OR_FILE [--json]` | Compare a Ship's provider/runtime tags with a berth and report compatibility or the universal connector required. |
 | `sy launch HARBOR_DIR [--dry-run] [--execute --packet FILE [--config PATH] [--dock local\|pr\|merge] [--force --force-reason TEXT] [--keep-worktree]] [--json]` | Verify a commissioned Harbor (`ready` / `--dry-run`), or pass `--execute --packet FILE` to dispatch the Order through `sy sling` (defaults to `<HARBOR_DIR>/shipyard.toml` and `--dock local`). |
 | `sy berth join --harbor-url URL --berth-id ID --berth-name NAME --token TOKEN [--once]` | Attach a local VPS or workstation to Managed Harbor (`app.futr.work`) as a BYOB Berth with local-only secrets and multi-port Logbook sync. |
 | `sy logbook list [--scope S] [--kind K] [--limit N] [--json]` | List admitted Logbook entries (`fact`, `receipt`, `lesson`, `quarantine`). |
@@ -388,6 +389,13 @@ sy launch .harbor/my-ship --execute --packet order.toml          # dispatch the 
 ```
 
 Shipbroker never runs a Ship, and Shipyard never defines one; `pack.v1` is the contract between them.
+
+Ships can advertise deployment compatibility with a top-level `tags` field, for
+example `tags: ["provider:hetzner", "runtime:container"]`. `sy commission`
+derives the same closed vocabulary when tags are omitted: `wrangler.toml` means
+Cloudflare Workers, `Dockerfile` means a container, and `hull.provider` or a
+deployment/berth provider such as Hetzner is retained. Explicit tags override
+inferred tags in their category. See [`examples/compatibility-tags.json`](examples/compatibility-tags.json).
 
 ---
 

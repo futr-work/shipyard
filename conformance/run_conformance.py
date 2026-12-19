@@ -73,6 +73,7 @@ def _schema_errors(value, spec, where="document"):
     if not isinstance(value, bool) and _is_num(value) and "maximum" in spec and value > spec["maximum"]: errors.append(f"{where}: above maximum")
     if isinstance(value, list):
         if len(value) < spec.get("minItems", 0): errors.append(f"{where}: too few items")
+        if spec.get("uniqueItems") and len({json.dumps(item, sort_keys=True) for item in value}) != len(value): errors.append(f"{where}: duplicate items")
         if "items" in spec:
             for index, item in enumerate(value): errors.extend(_schema_errors(item, spec["items"], f"{where}[{index}]"))
     if isinstance(value, dict):
@@ -123,6 +124,14 @@ def validate_document(kind, data, spec=None):
             if not isinstance(verifier, str) or not verifier.strip(): errors.append("gates: invalid verifier_family")
             if isinstance(producer, str) and isinstance(verifier, str) and producer.strip().lower() == verifier.strip().lower(): errors.append("gates: same-family review")
     elif kind == "formula":
+        tags = data.get("tags")
+        if tags is not None:
+            if not isinstance(tags, list) or any(not isinstance(tag, str) for tag in tags):
+                errors.append("formula: tags must be a list of strings")
+            else:
+                categories = [tag.split(":", 1)[0] for tag in tags]
+                if categories.count("provider") > 1 or categories.count("runtime") > 1:
+                    errors.append("formula: at most one provider and one runtime tag")
         steps = data.get("steps")
         if not isinstance(steps, list):
             errors.append("formula: steps must be a list")
