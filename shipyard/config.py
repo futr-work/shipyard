@@ -172,8 +172,34 @@ def load_config(path: str | Path = "shipyard.toml", *, allow_default: bool = Tru
     return validate_config(_merge(DEFAULT_CONFIG, parsed))
 
 
-def render_default_config() -> str:
-    """Return a documented starter configuration."""
+DEMO_ADAPTERS = """[adapters.builder]
+# Deterministic demo adapters (no model calls) so the quickstart runs end to end.
+# The demo Builder appends one line to the first target file and commits it; the demo
+# Verifier re-checks the exact commit. Replace both with real adapters from different
+# model families before doing real work (see examples/adapters/README.md).
+command = ["python3", "-m", "shipyard.demo_adapter", "builder"]
+family = "demo-builder"
+
+[adapters.verifier]
+command = ["python3", "-m", "shipyard.demo_adapter", "verifier"]
+family = "demo-verifier"
+"""
+
+EMPTY_ADAPTERS = """[adapters.builder]
+# Builders run in an isolated worktree and MUST commit their own changes;
+# uncommitted changes fail the run with unclean_worktree.
+command = []
+family = "builder"
+
+[adapters.verifier]
+command = []
+family = "verifier"
+"""
+
+
+def render_default_config(demo: bool = False) -> str:
+    """Return a documented starter configuration, optionally wired to the demo adapters."""
+    adapters = DEMO_ADAPTERS if demo else EMPTY_ADAPTERS
     return """[yard]
 name = "shipyard"
 base_branch = "main"
@@ -185,14 +211,7 @@ wip_check_command = []
 enforce_zone_scope = false
 zone_paths = []
 
-[adapters.builder]
-command = []
-family = "builder"
-
-[adapters.verifier]
-command = []
-family = "verifier"
-
+""" + adapters + """
 [adapters.advisor]
 # Optional revision strategist; an empty command keeps this disabled.
 name = ""
