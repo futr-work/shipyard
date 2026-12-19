@@ -2,6 +2,7 @@
 
 README.md — developer-first overview of the Shipyard vocabulary, primitives, diagram, and quickstart.
 MANIFESTO.md — the case for Ships, recursion, durable contracts, and compounding Lessons.
+CHANGELOG.md — release notes; each release is a vX.Y.Z tag installable with pip/uv from git.
 AGENTS.md — contributor rules, hygiene boundaries, and verification requirements.
 guide/README.md — guide index and roadmap.
 guide/01-beyond-software-factories.md — why merge is half the loop and how Packs scale Ships and Domain Shipyards.
