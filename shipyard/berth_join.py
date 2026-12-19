@@ -20,12 +20,13 @@ import urllib.parse
 import urllib.request
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Iterable, Mapping
+from typing import Any, Callable, Iterable, Mapping
 
 from .adapters import RUNTIME_ENV_ALLOW, scrubbed_env
 from .berth import BerthError, ContainerBerth, HOST_ONLY_ENV, WorktreeBerth, image_pull_flags
 from .broker import load_ship_manifest
 from .logbook import Logbook
+from .voyage import ModelGateway, VoyageError, parse_voyage_outputs, validate_voyage
 
 DEFAULT_STATE_DIR = ".shipyard/berth"
 DEFAULT_POLL_INTERVAL = 5.0
@@ -784,7 +785,10 @@ def _execute_in_lane(
     execution_spec: Mapping[str, Any],
     container_runtime: str = "docker",
     timeout_s: int = 300,
+    after_commands: Callable[[Path], tuple[int, str]] | None = None,
 ) -> tuple[int, str, str | None, bool]:
+    if after_commands is not None and backend == "container":
+        raise BerthJoinError("voyages need --backend worktree: a network=none container cannot reach the berth model gateway")
     is_git = _is_git_repo(workspace)
     container_id: str | None = None
     container_cleaned = True
@@ -879,6 +883,9 @@ def _execute_in_lane(
                 exit_code = proc.returncode
                 if exit_code != 0:
                     break
+            if exit_code == 0 and after_commands is not None:
+                exit_code, text = after_commands(Path(handle.path))
+                chunks.append(text)
         finally:
             berth.teardown(handle, failed=(exit_code != 0))
             _cleanup_empty_branch(workspace, branch, handle.base_sha)
@@ -902,9 +909,57 @@ def _execute_in_lane(
             exit_code = proc.returncode
             if exit_code != 0:
                 break
+        if exit_code == 0 and after_commands is not None:
+            exit_code, text = after_commands(lane_dir)
+            chunks.append(text)
     finally:
         shutil.rmtree(lane_dir, ignore_errors=True)
     return exit_code, "".join(chunks), None, True
+
+
+def _load_local_voyage(workspace: Path) -> tuple[dict[str, Any], dict[str, Any]] | None:
+    """Voyage content comes only from the berth's local commissioned manifest, never the queue."""
+    try:
+        manifest, _ = load_ship_manifest(workspace)
+    except FileNotFoundError:
+        return None
+    if "voyage" not in manifest:
+        return None
+    return validate_voyage(manifest["voyage"], manifest), manifest
+
+
+def _scrub_deny_paths(lane: Path, deny_paths: list[str]) -> list[str]:
+    """Remove rudder.deny_paths matches from the lane before the voyage can read them."""
+    from .broker import _path_matches_deny, _validate_deny_paths
+
+    patterns = _validate_deny_paths(deny_paths)
+    removed: list[str] = []
+    for path in sorted(lane.rglob("*"), reverse=True):
+        rel = path.relative_to(lane).as_posix()
+        if rel == ".git" or rel.startswith(".git/"):
+            continue
+        if any(_path_matches_deny(rel, dp) for dp in patterns):
+            if path.is_dir() and not path.is_symlink():
+                shutil.rmtree(path, ignore_errors=True)
+            else:
+                path.unlink(missing_ok=True)
+            removed.append(rel)
+    return removed
+
+
+def _provider_values(secrets_file: Path | None, environ: Mapping[str, str] | None) -> dict[str, str]:
+    """Berth-local provider keys/base URLs (secrets file wins over env). Never sent to Harbor."""
+    source = dict(os.environ if environ is None else environ)
+    if secrets_file is not None:
+        source.update(parse_env_file(secrets_file))
+    return {k: v for k, v in source.items() if v and (k.endswith("_API_KEY") or k.endswith("_BASE_URL"))}
+
+
+def _run_inputs(run: Mapping[str, Any]) -> dict[str, str]:
+    raw = run.get("inputs")
+    if not isinstance(raw, dict):
+        return {}
+    return {str(k): v for k, v in raw.items() if isinstance(v, str)}
 
 
 def execute_job_locally(
@@ -918,7 +973,7 @@ def execute_job_locally(
     container_runtime: str = "docker",
     environ: Mapping[str, str] | None = None,
 ) -> tuple[dict[str, Any], list[str]]:
-    """Execute a pulled ship job locally with airgapped secret resolution."""
+    """Execute a pulled ship job locally: sea trials gate, then the ship's voyage (if declared)."""
     run = job["run"]
     ship = job["ship"]
     execution_spec = job.get("execution_spec") or ship.get("execution_spec") or {}
@@ -929,28 +984,38 @@ def execute_job_locally(
     slots = extract_secret_slots(ship)
     resolved_secrets, missing_required = resolve_local_secrets(slots, secrets_file, environ=environ)
     known_secrets = list(resolved_secrets.values())
+    voyage_state: dict[str, Any] = {"gateway": None, "outputs": {}, "declared": False, "trials_ok": False}
 
-    if missing_required:
-        summary = f"missing local secret slot: {', '.join(missing_required)}"
-        receipt = {
+    def receipt_for(status: str, exit_code: int, duration_ms: int, summary: str, *,
+                    container_id: str | None = None, container_cleaned: bool = True,
+                    zero_secrets: bool = True, sea_trials_ok: bool = False) -> dict[str, Any]:
+        gateway = voyage_state["gateway"]
+        receipt: dict[str, Any] = {
             "run_id": run_id,
             "ship_id": ship_id,
             "berth_id": creds.berth_id,
             "berth_mode": "byob",
-            "status": "failed",
-            "exit_code": 1,
-            "duration_ms": 0,
-            "container_id": None,
-            "container_cleaned": True,
-            "model_bindings_used": ship.get("engine_bindings") or {},
+            "status": status,
+            "exit_code": exit_code,
+            "duration_ms": duration_ms,
+            "container_id": container_id,
+            "container_cleaned": container_cleaned,
+            # Honest: only roles whose model was actually called, with token counts.
+            "model_bindings_used": gateway.models_used() if gateway is not None else {},
             "gate_summary": {
                 "cross_family_ok": cross_family_ok,
-                "zero_secrets_in_output": True,
-                "sea_trials_ok": False,
+                "zero_secrets_in_output": zero_secrets,
+                "sea_trials_ok": sea_trials_ok,
             },
             "output_summary": summary,
         }
-        return receipt, known_secrets
+        if status == "accepted" and voyage_state["outputs"]:
+            receipt["outputs"] = voyage_state["outputs"]
+        return receipt
+
+    if missing_required:
+        summary = f"missing local secret slot: {', '.join(missing_required)}"
+        return receipt_for("failed", 1, 0, summary), known_secrets
 
     workspace, ephemeral = _resolve_workspace(ship, ship_dir=ship_dir, state_dir=state_dir, run_id=run_id)
     start = time.monotonic()
@@ -958,6 +1023,7 @@ def execute_job_locally(
         if not ship_dir and execution_spec.get("requires_local_package"):
             raise ValueError("offline workload requires --ship-dir")
         pinned = _offline_spec(workspace, ship, execution_spec, backend) if ship_dir else None
+        voyage = None
         if pinned is not None:
             if slots:
                 raise ValueError("offline workloads cannot request secrets")
@@ -965,6 +1031,8 @@ def execute_job_locally(
             commands = [pinned["command"]]
         else:
             commands = _resolve_commands(ship, execution_spec, workspace)
+            voyage = _load_local_voyage(workspace)
+            voyage_state["declared"] = voyage is not None
         # Keep host environment scrubbed; forward only safe base env + local resolved secret slots.
         sub_env = scrubbed_env(environ=dict(environ) if environ is not None else None)
         sub_env.update(
@@ -978,6 +1046,45 @@ def execute_job_locally(
         )
         sub_env.update(resolved_secrets)
 
+        after_commands = None
+        if voyage is not None:
+            plan, manifest = voyage
+            provider_values = _provider_values(secrets_file, environ)
+            known_secrets.extend(v for k, v in provider_values.items() if k.endswith("_API_KEY"))
+            rudder = manifest.get("rudder") if isinstance(manifest.get("rudder"), dict) else {}
+            bindings = ship.get("engine_bindings") if isinstance(ship.get("engine_bindings"), dict) else {}
+            payload = json.dumps({"run_id": run_id, "inputs": _run_inputs(run)})
+
+            def after_commands(lane: Path) -> tuple[int, str]:
+                voyage_state["trials_ok"] = True  # only reached after every sea-trial command exited 0
+                removed = _scrub_deny_paths(lane, rudder.get("deny_paths", []))
+                gateway = ModelGateway(plan["roles"], bindings, provider_values, plan["token_budget"])
+                voyage_state["gateway"] = gateway
+                known_secrets.append(gateway.token)
+                with gateway:
+                    env = {**sub_env, "SY_MODEL_GATEWAY_URL": gateway.url, "SY_MODEL_GATEWAY_TOKEN": gateway.token}
+                    proc = subprocess.run(
+                        plan["entrypoint"], cwd=lane, env=env, input=payload, shell=False,
+                        capture_output=True, text=True, timeout=plan["timeout_seconds"],
+                    )
+                lines = [f"voyage: removed deny_paths {removed}"] if removed else []
+                lines += [f"voyage gateway: {err}" for err in gateway.errors]
+                if proc.stderr:
+                    lines.append(proc.stderr.rstrip())
+                if proc.returncode != 0:
+                    lines.append(f"voyage exited {proc.returncode}")
+                    return proc.returncode or 1, "\n".join(lines) + "\n"
+                try:
+                    outputs = parse_voyage_outputs(proc.stdout, plan["outputs"])
+                except VoyageError as exc:
+                    lines.append(f"voyage failed: {exc}")
+                    return 1, "\n".join(lines) + "\n"
+                voyage_state["outputs"] = outputs
+                calls = ", ".join(f"{r}x{u['calls']}" for r, u in sorted(gateway.usage.items()))
+                sizes = ", ".join(f"{k} ({len(v)} chars)" for k, v in outputs.items())
+                lines.append(f"voyage ok: {sizes}; model calls: {calls or 'none'}")
+                return 0, "\n".join(lines) + "\n"
+
         exit_code, raw_output, container_id, container_cleaned = _execute_in_lane(
             workspace=workspace,
             state_dir=state_dir,
@@ -987,63 +1094,38 @@ def execute_job_locally(
             sub_env=sub_env,
             execution_spec=execution_spec,
             container_runtime=container_runtime,
+            after_commands=after_commands,
         )
-    except (BerthError, BerthJoinError, subprocess.SubprocessError, OSError, ValueError) as exc:
+    except (BerthError, BerthJoinError, VoyageError, subprocess.SubprocessError, OSError, ValueError) as exc:
         duration_ms = max(0, int((time.monotonic() - start) * 1000))
-        err_summary = redact_text(str(exc), known_secrets)[:4000]
-        receipt = {
-            "run_id": run_id,
-            "ship_id": ship_id,
-            "berth_id": creds.berth_id,
-            "berth_mode": "byob",
-            "status": "failed",
-            "exit_code": 1,
-            "duration_ms": duration_ms,
-            "container_id": None,
-            "container_cleaned": True,
-            "model_bindings_used": ship.get("engine_bindings") or {},
-            "gate_summary": {
-                "cross_family_ok": cross_family_ok,
-                "zero_secrets_in_output": True,
-                "sea_trials_ok": False,
-            },
-            "output_summary": err_summary,
-        }
-        return receipt, known_secrets
+        voyage_state["outputs"] = {}
+        return receipt_for("failed", 1, duration_ms, redact_text(str(exc), known_secrets)[:4000]), known_secrets
     finally:
         if ephemeral:
             shutil.rmtree(workspace, ignore_errors=True)
 
     duration_ms = max(0, int((time.monotonic() - start) * 1000))
-    leaked = contains_secret_leak(raw_output, known_secrets)
-    redacted_output = redact_text(raw_output, known_secrets)[:4000]
+    outputs = voyage_state["outputs"]
+    leaked = contains_secret_leak(raw_output, known_secrets) or contains_secret_leak(
+        json.dumps(outputs), known_secrets
+    )
+    redacted_output = redact_text(raw_output, known_secrets)[-4000:]
     require_zero = bool(
         (ship.get("sea_trials") or {}).get("require_zero_secrets_in_output", True)
         if isinstance(ship.get("sea_trials"), dict)
         else True
     )
     zero_secrets_ok = not leaked
-    sea_trials_ok = exit_code == 0 and (zero_secrets_ok or not require_zero)
-    accepted = exit_code == 0 and cross_family_ok and sea_trials_ok
-
-    receipt = {
-        "run_id": run_id,
-        "ship_id": ship_id,
-        "berth_id": creds.berth_id,
-        "berth_mode": "byob",
-        "status": "accepted" if accepted else "failed",
-        "exit_code": exit_code,
-        "duration_ms": duration_ms,
-        "container_id": container_id,
-        "container_cleaned": container_cleaned,
-        "model_bindings_used": ship.get("engine_bindings") or {},
-        "gate_summary": {
-            "cross_family_ok": cross_family_ok,
-            "zero_secrets_in_output": zero_secrets_ok,
-            "sea_trials_ok": sea_trials_ok,
-        },
-        "output_summary": redacted_output,
-    }
+    trials_passed = voyage_state["trials_ok"] if voyage_state["declared"] else exit_code == 0
+    sea_trials_ok = trials_passed and (zero_secrets_ok or not require_zero)
+    accepted = exit_code == 0 and cross_family_ok and sea_trials_ok and not (leaked and outputs)
+    if leaked or not accepted:
+        voyage_state["outputs"] = {}
+    receipt = receipt_for(
+        "accepted" if accepted else "failed", exit_code, duration_ms, redacted_output,
+        container_id=container_id, container_cleaned=container_cleaned,
+        zero_secrets=zero_secrets_ok, sea_trials_ok=sea_trials_ok,
+    )
     return receipt, known_secrets
 
 
