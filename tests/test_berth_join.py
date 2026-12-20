@@ -91,7 +91,11 @@ def _make_handler(state: _HarborStubState):
 
             if self.path == "/api/berths/register":
                 auth = self.headers.get("Authorization", "")
-                if state.issued_session_token not in auth and state.issued_session_token not in self.headers.get("Cookie", ""):
+                code = body.get("registration_code")
+                if code is not None and code != "hbrc_stub_ok":
+                    self._send_json(401, {"error": "invalid_registration_code"})
+                    return
+                if code is None and state.issued_session_token not in auth and state.issued_session_token not in self.headers.get("Cookie", ""):
                     self._send_json(401, {"error": "unauthorized"})
                     return
                 with state.lock:
@@ -723,6 +727,40 @@ class BerthJoinTests(unittest.TestCase):
         self.assertEqual(hb_reqs[0]["body"]["geo"], {"region": "eu-central", "provider": "hetzner", "jurisdiction": "EU"})
         persisted = json.loads((state_dir / "berth-state.json").read_text(encoding="utf-8"))
         self.assertEqual(persisted["geo"], {"region": "eu-central", "provider": "hetzner", "jurisdiction": "EU"})
+
+    def test_join_with_registration_code_needs_no_login(self) -> None:
+        state_dir = self.root / "berth-state-code"
+        res = self._run_cli(
+            "berth", "join",
+            "--harbor-url", self.harbor_url,
+            "--berth-name", "machine-01",
+            "--code", "hbrc_stub_ok",
+            "--state-dir", str(state_dir),
+            "--once",
+            "--json",
+        )
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        paths = [r["path"] for r in self.state.requests]
+        self.assertNotIn("/api/auth/login", paths)
+        reg = [r for r in self.state.requests if r["path"] == "/api/berths/register"]
+        self.assertEqual(len(reg), 1)
+        self.assertEqual(reg[0]["body"]["registration_code"], "hbrc_stub_ok")
+        persisted = json.loads((state_dir / "berth-state.json").read_text(encoding="utf-8"))
+        self.assertEqual(persisted["berth_token"], self.state.issued_berth_token)
+        # Re-running reuses persisted credentials and does not redeem the code again.
+        res2 = self._run_cli(
+            "berth", "join", "--harbor-url", self.harbor_url, "--berth-name", "machine-01",
+            "--code", "hbrc_stub_ok", "--state-dir", str(state_dir), "--once", "--json",
+        )
+        self.assertEqual(res2.returncode, 0, res2.stdout + res2.stderr)
+        self.assertEqual(len([r for r in self.state.requests if r["path"] == "/api/berths/register"]), 1)
+
+    def test_join_with_bad_code_fails(self) -> None:
+        res = self._run_cli(
+            "berth", "join", "--harbor-url", self.harbor_url, "--berth-name", "machine-02",
+            "--code", "hbrc_wrong", "--state-dir", str(self.root / "berth-state-bad"), "--once", "--json",
+        )
+        self.assertNotEqual(res.returncode, 0)
 
 
 if __name__ == "__main__":
