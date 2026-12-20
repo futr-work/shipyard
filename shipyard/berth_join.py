@@ -416,8 +416,11 @@ class HarborClient:
         capabilities: list[str],
         *,
         geo: Mapping[str, Any] | None = None,
+        registration_code: str | None = None,
     ) -> dict[str, Any]:
         payload: dict[str, Any] = {"name": name, "mode": "byob", "capabilities": capabilities}
+        if registration_code:
+            payload["registration_code"] = registration_code
         if geo:
             payload["geo"] = dict(geo)
         data = self._request("POST", "/api/berths/register", payload)
@@ -502,8 +505,9 @@ def ensure_berth_registered(
     login_password: str | None = None,
     org: str | None = None,
     geo: Mapping[str, Any] | None = None,
+    code: str | None = None,
 ) -> BerthCredentials:
-    """Resolve persisted BYOB credentials or authenticate + register a new berth."""
+    """Resolve persisted BYOB credentials, or register a new berth via an owner-minted code or a login."""
     normalized_url = normalize_harbor_url(harbor_url)
     existing = load_berth_state(state_dir)
     matching_existing = (
@@ -554,17 +558,20 @@ def ensure_berth_registered(
             save_berth_state(state_dir, creds)
         return creds
 
-    if not login_email or not login_password:
-        raise BerthJoinError(
-            "missing berth credentials: supply --token or --login-email and --login-password"
-        )
-
-    login_res = client.login(login_email, login_password, org_slug=org)
     login_org = ""
-    if isinstance(login_res.get("user"), dict):
-        login_org = str(login_res["user"].get("org_slug", ""))
-
-    reg = client.register_berth(berth_name, [backend, "logbook-sync"], geo=resolved_geo)
+    if code:
+        reg = client.register_berth(
+            berth_name, [backend, "logbook-sync"], geo=resolved_geo, registration_code=code
+        )
+    else:
+        if not login_email or not login_password:
+            raise BerthJoinError(
+                "missing berth credentials: supply --code, --token, or --login-email and --login-password"
+            )
+        login_res = client.login(login_email, login_password, org_slug=org)
+        if isinstance(login_res.get("user"), dict):
+            login_org = str(login_res["user"].get("org_slug", ""))
+        reg = client.register_berth(berth_name, [backend, "logbook-sync"], geo=resolved_geo)
     berth_obj = reg.get("berth") if isinstance(reg.get("berth"), dict) else reg
     reg_id = str(berth_obj.get("id") or reg.get("berth_id") or "")
     reg_token = str(reg.get("berthToken") or reg.get("berth_token") or reg.get("token") or "")
@@ -1438,6 +1445,7 @@ def join_berth(
     harbor_url: str,
     berth_name: str,
     token: str | None = None,
+    code: str | None = None,
     berth_id: str | None = None,
     login_email: str | None = None,
     login_password: str | None = None,
@@ -1462,6 +1470,8 @@ def join_berth(
         raise BerthJoinError("--token cannot be combined with --login-email/--login-password")
     if bool(login_email) != bool(login_password):
         raise BerthJoinError("--login-email and --login-password must be provided together")
+    if code and (token or login_email or login_password):
+        raise BerthJoinError("--code cannot be combined with --token or --login-email/--login-password")
     if poll_interval < 0:
         raise BerthJoinError("--poll-interval must be non-negative")
 
@@ -1485,6 +1495,7 @@ def join_berth(
         login_password=login_password,
         org=org,
         geo=geo,
+        code=code,
     )
 
     cycles = 0

@@ -136,6 +136,7 @@ def parser() -> argparse.ArgumentParser:
     berth_join.add_argument("--harbor-url", required=True)
     berth_join.add_argument("--berth-name", required=True)
     berth_join.add_argument("--token", default=None)
+    berth_join.add_argument("--code", default=None, help="Single-use registration code minted by the org owner in Harbor.")
     berth_join.add_argument("--berth-id", default=None)
     berth_join.add_argument("--login-email", default=None)
     berth_join.add_argument("--login-password", default=None)
@@ -233,6 +234,7 @@ def main(argv: list[str] | None = None) -> int:
                     harbor_url=args.harbor_url,
                     berth_name=args.berth_name,
                     token=args.token,
+                    code=args.code,
                     berth_id=args.berth_id,
                     login_email=args.login_email,
                     login_password=args.login_password,
