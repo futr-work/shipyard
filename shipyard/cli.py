@@ -50,6 +50,11 @@ def parser() -> argparse.ArgumentParser:
     status.add_argument("--config", default=None)
     status.add_argument("--json", action="store_true")
     status.add_argument("--limit", type=int, default=10)
+    bridge = sub.add_parser("bridge", help="Serve the read-only Shipyard Bridge web UI (projection.v1).")
+    bridge.add_argument("--host", default="0.0.0.0", help="Bind host (default: 0.0.0.0).")
+    bridge.add_argument("--port", type=int, default=8787, help="Bind port (default: 8787).")
+    bridge.add_argument("--root", default=".shipyard", help="Path to .shipyard state directory.")
+    bridge.add_argument("--config", default=None, help="Path to shipyard.toml.")
     radar = sub.add_parser("radar", help="Run airgapped Radar feed scans against fleet inventory.")
     radar_sub = radar.add_subparsers(dest="radar_command", required=True)
     scan = radar_sub.add_parser("scan", help="Match a bounded advisory feed against fleet inventory.")
@@ -201,6 +206,10 @@ def main(argv: list[str] | None = None) -> int:
             result = {"ok": not errors, "digest": digest, "task_id": data["task_id"], "base_branch": data["base_branch"], "wip_active": wip, "max_wip": config["gates"]["max_wip"], "errors": errors}
             output(result, args.json)
             return 0 if result["ok"] else 1
+        if args.command == "bridge":
+            from .bridge import serve_bridge
+            serve_bridge(host=args.host, port=args.port, yard_root=args.root, config_path=args.config)
+            return 0
         if args.command == "radar":
             from .radar import scan as radar_scan
             from .config import load_config

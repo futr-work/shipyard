@@ -1,0 +1,164 @@
+<!doctype html>
+<html lang="en" data-ground="slate">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Shipyard Bridge — projection.v1</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Geist+Mono:wght@400;500&family=Geist:wght@300;400;500;600&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="./styles.css" />
+</head>
+<body>
+  <canvas id="refraction-shader" aria-hidden="true"></canvas>
+  <div class="app-frame">
+    <!-- Frosted Surface #1: Top Bridge Bar -->
+    <header class="glass-deck bridge-bar materialize">
+      <div class="brand-cluster">
+        <div class="brand-mark" aria-hidden="true">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M12 3v18" />
+            <path d="M5 10l7-7 7 7" />
+            <path d="M3 17c2.5 2 5.5 3 9 3s6.5-1 9-3" />
+          </svg>
+        </div>
+        <div>
+          <div class="brand-title">Shipyard Bridge</div>
+          <div class="brand-sub">
+            <span class="live-dot"></span>
+            <span>projection.v1</span>
+            <span>·</span>
+            <span id="harbor-clock">syncing</span>
+          </div>
+        </div>
+      </div>
+
+      <nav class="nav-pills" aria-label="Bridge Views">
+        <button class="nav-pill active" data-view="all">Bridge</button>
+        <button class="nav-pill" data-view="berths">Berths</button>
+        <button class="nav-pill" data-view="logbook">Logbook</button>
+        <button class="nav-pill" data-view="radar">Radar</button>
+      </nav>
+
+      <div class="bar-controls">
+        <button class="ior-pill" id="btn-ior" title="Cycle physical glass Index of Refraction (Snell's Law GLSL shader)">
+          <span id="ior-label">IOR 1.52 Crown</span>
+          <span>·</span>
+          <strong>WCAG AA</strong>
+        </button>
+        <div class="ground-switcher" role="group" aria-label="Surface ground">
+          <button class="ground-dot" data-set-ground="obsidian" title="Obsidian ground" aria-label="Obsidian ground"></button>
+          <button class="ground-dot active" data-set-ground="slate" title="Slate ground" aria-label="Slate ground"></button>
+          <button class="ground-dot" data-set-ground="porcelain" title="Porcelain ground" aria-label="Porcelain ground"></button>
+        </div>
+        <button class="btn-primary" id="btn-dry-run">
+          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+            <polygon points="6 4 20 12 6 20 6 4" />
+          </svg>
+          <span>Sling Dry-Run</span>
+        </button>
+      </div>
+    </header>
+
+    <!-- Frosted Surface #2: Hero Telemetry Deck -->
+    <section class="glass-deck hero-deck materialize materialize-delay-1" data-section="hero">
+      <div class="orb-stage">
+        <div class="bridge-orb" id="bridge-orb" aria-hidden="true"></div>
+        <div>
+          <div class="hero-copy-kicker" id="orb-kicker">HARBOR NOMINAL · 5 GATES ARMED</div>
+          <h1 class="hero-copy-title" id="orb-title">Closed-loop voyage steady</h1>
+          <p class="hero-copy-meta" id="orb-meta">
+            Cross-family verification active across <code>openai-codex</code>, <code>anthropic</code>, and <code>z-ai/glm</code>. Zero unverified merges.
+          </p>
+        </div>
+      </div>
+
+      <div class="kpi-grid">
+        <div class="kpi-well">
+          <span class="kpi-label">Active Berths</span>
+          <span class="kpi-value" id="kpi-berths">3 / 4</span>
+          <span class="kpi-delta info">WIP cap enforced</span>
+        </div>
+        <div class="kpi-well">
+          <span class="kpi-label">Gate Pass Rate</span>
+          <span class="kpi-value" id="kpi-pass">96.4%</span>
+          <span class="kpi-delta ok">+2.1% 7d</span>
+        </div>
+        <div class="kpi-well">
+          <span class="kpi-label">Verdicts (24h)</span>
+          <span class="kpi-value" id="kpi-verdicts">14</span>
+          <span class="kpi-delta ok">13 ACCEPT · 1 REVISE</span>
+        </div>
+        <div class="kpi-well">
+          <span class="kpi-label">Mean Voyage</span>
+          <span class="kpi-value" id="kpi-voyage">4m 18s</span>
+          <span class="kpi-delta">fail-closed median</span>
+        </div>
+      </div>
+    </section>
+
+    <!-- Frosted Surface #3: 5 Hard Fail-Closed Gates -->
+    <section class="glass-deck voyage-deck materialize materialize-delay-2" data-section="gates">
+      <div class="section-head">
+        <h2 class="section-title">Closed-Loop Formula — Five Hard Fail-Closed Gates</h2>
+        <span class="section-sub" id="active-order-label">Order: pkt_20261217_birthverse_29 · dock=local</span>
+      </div>
+      <div class="gates-rail" id="gates-rail"></div>
+      <div class="gate-detail-strip" id="gate-detail-strip"></div>
+    </section>
+
+    <!-- Frosted Surface #4: Active Berths -->
+    <section class="glass-deck berths-deck materialize materialize-delay-3" data-section="berths">
+      <div class="section-head">
+        <h2 class="section-title">Active Berths</h2>
+        <span class="section-sub">Click any berth to inspect its projection.v1 receipt &amp; family lineage</span>
+      </div>
+      <div class="berths-grid" id="berths-grid"></div>
+    </section>
+
+    <!-- Frosted Surfaces #5 & #6: Logbook + Airgapped Radar -->
+    <div class="split-grid materialize materialize-delay-4" data-section="bottom">
+      <section class="glass-deck logbook-deck" data-section="logbook">
+        <div class="section-head">
+          <h2 class="section-title">SQLite Logbook Receipts</h2>
+          <span class="section-sub">Append-only · 12-week cadence</span>
+        </div>
+        <div class="activity-grid" id="activity-grid" aria-label="Logbook receipt activity"></div>
+        <div class="receipt-list" id="receipt-list"></div>
+      </section>
+
+      <section class="glass-deck radar-deck" data-section="radar">
+        <div class="section-head">
+          <h2 class="section-title">Airgapped Radar</h2>
+          <span class="section-sub">0 external deps · strict conformance</span>
+        </div>
+        <div class="radar-stage">
+          <canvas id="radar-canvas" width="336" height="336"></canvas>
+          <div class="signal-list" id="signal-list"></div>
+        </div>
+      </section>
+    </div>
+  </div>
+
+  <!-- Spring Slide-Over Drawer -->
+  <div class="drawer-scrim" id="drawer-scrim"></div>
+  <aside class="drawer-panel" id="drawer-panel" aria-label="Berth Inspector">
+    <div class="drawer-top">
+      <div>
+        <div class="hero-copy-kicker" id="drawer-kicker">PROJECTION.V1 INSPECTOR</div>
+        <h3 class="section-title" id="drawer-title">Berth</h3>
+      </div>
+      <button class="drawer-close" id="drawer-close" aria-label="Close inspector">
+        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round">
+          <path d="M18 6L6 18M6 6l12 12" />
+        </svg>
+      </button>
+    </div>
+    <div id="drawer-summary"></div>
+    <div class="hero-copy-kicker" style="margin-top:4px">READ-ONLY PROJECTION PAYLOAD</div>
+    <pre class="code-well" id="drawer-json"></pre>
+  </aside>
+
+  <script type="module" src="./app.js"></script>
+</body>
+</html>
