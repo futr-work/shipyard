@@ -8,7 +8,7 @@ from pathlib import Path
 from conformance import run_conformance
 from shipyard.broker import commission_ship, compile_ship_to_pack
 from shipyard.cli import main as sy_main
-from shipyard.compatibility import check_compatibility, derive_tags, load_ship_tags, validate_tags
+from shipyard.compatibility import PROVIDERS, RUNTIMES, check_compatibility, derive_tags, load_ship_tags, validate_tags
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -65,30 +65,54 @@ class CompatibilityTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 validate_tags(bad)
 
-    def test_derive_tags_cloudflare_container_and_ambiguous_fail_closed(self):
+    def test_derive_tags_cloudflare_container_and_ambiguous_nonfatal(self):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
             (root / "wrangler.toml").write_text("name = 'worker'\n", encoding="utf-8")
             self.assertEqual(derive_tags({}, root), ["provider:cloudflare", "runtime:workers"])
 
+            # Both markers present -> non-fatal [] unless disambiguated via explicit_tags
             (root / "Dockerfile").write_text("FROM python:3.12\n", encoding="utf-8")
-            with self.assertRaises(ValueError):
-                derive_tags({}, root)
+            self.assertEqual(derive_tags({}, root), [])
             self.assertEqual(
                 derive_tags({}, root, explicit_tags=["provider:hetzner", "runtime:container"]),
                 ["provider:hetzner", "runtime:container"],
             )
 
+            # Empty explicit_tags explicitly suppresses inference
             (root / "wrangler.toml").unlink()
             self.assertEqual(derive_tags({}, root), ["runtime:container"])
+            self.assertEqual(derive_tags({}, root, explicit_tags=[]), [])
             self.assertEqual(
                 derive_tags({}, root, explicit_tags=["provider:hetzner"]),
                 ["provider:hetzner", "runtime:container"],
             )
 
-            file_path = root / "Dockerfile"
+            # Directories named Dockerfile are ignored (regular files only)
+            (root / "Dockerfile").unlink()
+            (root / "Dockerfile").mkdir()
+            self.assertEqual(derive_tags({}, root), [])
+
+            file_path = root / "not_a_dir.txt"
+            file_path.write_text("hi", encoding="utf-8")
             with self.assertRaises(ValueError):
                 derive_tags({}, file_path)
+
+    def test_berth_descriptor_rejects_mixed_forms(self):
+        with self.assertRaises(ValueError):
+            check_compatibility(
+                ["provider:aws", "runtime:lambda"],
+                {"tags": ["provider:aws", "runtime:lambda"], "provider": "hetzner"},
+            )
+
+    def test_vocabulary_matches_schemas_and_examples(self):
+        data = json.loads((ROOT / "examples" / "compatibility-tags.json").read_text(encoding="utf-8"))
+        self.assertEqual(data["vocabulary"]["providers"], [f"provider:{p}" for p in PROVIDERS])
+        self.assertEqual(data["vocabulary"]["runtimes"], [f"runtime:{r}" for r in RUNTIMES])
+        expected_pattern = f"^(provider:({'|'.join(PROVIDERS)})|runtime:({'|'.join(RUNTIMES)}))$"
+        for name in ("formula.v1.schema.json", "pack.v1.schema.json"):
+            schema = json.loads((ROOT / "spec" / "schemas" / name).read_text(encoding="utf-8"))
+            self.assertEqual(schema["properties"]["compatibility_tags"]["items"]["pattern"], expected_pattern)
 
     def test_null_compatibility_tags_treated_as_absent_in_compile(self):
         ship = {

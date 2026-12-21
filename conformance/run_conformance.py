@@ -76,7 +76,8 @@ def _schema_errors(value, spec, where="document"):
         if spec.get("uniqueItems"):
             def _norm(v):
                 if isinstance(v, bool): return ("bool", v)
-                if isinstance(v, (int, float)): return ("num", float(v))
+                if isinstance(v, int): return ("num", v)
+                if isinstance(v, float): return ("num", int(v)) if v.is_integer() else ("num", v)
                 if isinstance(v, list): return ("list", tuple(_norm(x) for x in v))
                 if isinstance(v, dict): return ("dict", tuple(sorted((k, _norm(val)) for k, val in v.items())))
                 return (type(v).__name__, v)

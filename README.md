@@ -392,9 +392,9 @@ Shipbroker never runs a Ship, and Shipyard never defines one; `pack.v1` is the c
 
 `pack.v1` and `formula.v1` support optional `compatibility_tags` (at most one `provider:*` and one
 `runtime:*` from the closed vocabulary in [`examples/compatibility-tags.json`](examples/compatibility-tags.json)).
-`sy commission` derives tags from build markers (`wrangler.toml` → Cloudflare Workers, `Dockerfile` →
-container; ambiguous combined markers fail closed unless overridden with `--tag`) and accepts explicit
-`--tag` overrides without altering `futr-work/shipbroker`'s closed `ship.v1` schema. `sy compatibility`
+`sy commission` derives tags from top-level regular build markers (`wrangler.toml` → Cloudflare Workers,
+`Dockerfile` → container; ambiguous combined markers emit `[]` non-fatally until disambiguated with `--tag`)
+and accepts explicit `--tag` overrides without altering `futr-work/shipbroker`'s closed `ship.v1` schema. `sy compatibility`
 evaluates a symmetric four-state truth table (`compatible`, `needs-connector`, `incompatible`, `unknown`).
 
 ---

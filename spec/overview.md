@@ -28,11 +28,13 @@ Both JSON Schemas enforce uniqueness and per-category cardinality via Draft 2020
 `uniqueItems` and `allOf` (`contains` + `minContains: 0` + `maxContains: 1`).
 
 `ship.v1` is owned exclusively by `futr-work/shipbroker` (currently `additionalProperties: false`);
-Shipyard never redefines `ship.v1`. Instead, `sy commission` derives tags from build markers
-(`wrangler.toml`/`wrangler.json`/`wrangler.jsonc` → `provider:cloudflare` + `runtime:workers`;
-`Dockerfile`/`Containerfile` → `runtime:container`; ambiguous combined markers fail closed unless
-disambiguated), accepts explicit `--tag` overrides, and omits `compatibility_tags` from `pack.v1.json`
-when empty to preserve byte-level determinism for existing Harbors.
+Shipyard never redefines `ship.v1` or reads undeclared `ship.v1` fields. Instead, `sy commission`
+derives tags from top-level regular build-marker files (`wrangler.toml`/`wrangler.json`/`wrangler.jsonc`
+→ `provider:cloudflare` + `runtime:workers`; `Dockerfile`/`Containerfile` → `runtime:container`;
+if both marker sets exist together, inference is non-fatal and emits `[]` until disambiguated via
+`--tag`), accepts explicit `--tag` overrides, and omits `compatibility_tags` from `pack.v1.json`
+when empty (packages with a top-level `wrangler.*` or `Dockerfile`/`Containerfile` will record the
+derived `compatibility_tags` in `pack.v1.json` on commission/re-commission).
 
 `sy compatibility` evaluates a symmetric four-state truth table (`compatible`, `needs-connector`,
 `incompatible`, `unknown`) so missing metadata never produces a false-negative `incompatible`

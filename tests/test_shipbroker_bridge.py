@@ -116,6 +116,17 @@ class ShipbrokerBridgeTests(unittest.TestCase):
             pack = json.loads((harbor / "pack.v1.json").read_text(encoding="utf-8"))
             self.assertEqual(pack["compatibility_tags"], ["provider:hetzner", "runtime:container"])
             self.assertEqual(run_conformance.validate_document("pack", pack), [])
+            self.assertEqual(sy_main(["launch", str(harbor), "--dry-run", "--json"]), 0)
+
+            # Regression: package with BOTH wrangler.toml and Dockerfile commissions non-fatally with no --tag
+            (pkg / "wrangler.toml").write_text("name = 'dev-worker'\n", encoding="utf-8")
+            harbor2 = Path(tmp) / "harbor2"
+            res2 = broker.commission_ship(pkg, dest=harbor2)
+            self.assertEqual(res2["compatibility_tags"], [])
+            pack2 = json.loads((harbor2 / "pack.v1.json").read_text(encoding="utf-8"))
+            self.assertNotIn("compatibility_tags", pack2)
+            self.assertEqual(run_conformance.validate_document("pack", pack2), [])
+            self.assertEqual(sy_main(["launch", str(harbor2), "--dry-run", "--json"]), 0)
 
 
 class OfflineWorkloadTests(unittest.TestCase):

@@ -30,51 +30,43 @@ def validate_tags(tags: Any) -> list[str]:
     return sorted(tags)
 
 
-def _declared_tags(ship: dict[str, Any], explicit_tags: Any = None) -> list[str] | None:
-    if explicit_tags is not None:
-        return validate_tags(explicit_tags)
-    raw = ship.get("compatibility_tags")
-    if raw is None:
-        return None
-    return validate_tags(raw)
-
-
 def derive_tags(
     ship: dict[str, Any],
     package_dir: str | Path | None = None,
     explicit_tags: list[str] | None = None,
 ) -> list[str]:
-    """Infer compatibility tags from build markers; explicit category tags override inference.
+    """Infer compatibility tags from build markers; explicit tags override inference.
 
-    Note: `ship.v1` is owned by `futr-work/shipbroker` (currently `additionalProperties: false`).
-    `derive_tags` never requires undeclared `ship.v1` fields; authors/operators can supply
-    `explicit_tags`, and forward-compatible `ship["compatibility_tags"]` is honored only when
-    present and non-null.
+    Note: `ship.v1` is owned by `futr-work/shipbroker` (currently `additionalProperties: false`),
+    so `derive_tags` never reads undeclared `ship.v1` fields. Passing `explicit_tags=[]`
+    explicitly suppresses marker inference. When both `wrangler.*` and `Dockerfile`/`Containerfile`
+    are present as top-level regular files without explicit tags, inference is non-fatal and
+    emits `[]` (yielding `unknown` until disambiguated with `--tag`).
     """
     if not isinstance(ship, dict):
         raise ValueError("ship must be an object")
-    declared = _declared_tags(ship, explicit_tags)
-    declared_categories = {tag.split(":", 1)[0] for tag in declared} if declared is not None else set()
+    if explicit_tags is not None:
+        declared = validate_tags(explicit_tags)
+        if not declared:
+            return []
+    else:
+        declared = None
 
     inferred: dict[str, str] = {}
     if package_dir is not None:
         root = Path(package_dir)
         if not root.exists() or not root.is_dir():
             raise ValueError(f"package_dir must be an existing directory: {root}")
-        files = {p.name.lower() for p in root.iterdir()}
+        files = {p.name.lower() for p in root.iterdir() if p.is_file()}
         has_wrangler = bool(_WRANGLER_FILES & files)
         has_container = bool(_CONTAINER_FILES & files)
-        if has_wrangler and has_container:
-            if "provider" not in declared_categories or "runtime" not in declared_categories:
-                raise ValueError(
-                    "ambiguous build markers: both wrangler config and Dockerfile/Containerfile present; "
-                    "pass explicit compatibility_tags to disambiguate"
-                )
-        elif has_wrangler:
+        if has_wrangler and not has_container:
             inferred["provider"] = "provider:cloudflare"
             inferred["runtime"] = "runtime:workers"
-        elif has_container:
+        elif has_container and not has_wrangler:
             inferred["runtime"] = "runtime:container"
+        # If both markers exist, leave inferred empty (non-fatal) so callers see `unknown`
+        # unless disambiguated via explicit_tags.
 
     if declared is not None:
         for tag in declared:
@@ -113,6 +105,11 @@ def load_ship_tags(target_dir: str | Path, explicit_tags: list[str] | None = Non
 def _descriptor_tags(descriptor: dict[str, Any]) -> tuple[str | None, str | None]:
     if not isinstance(descriptor, dict):
         raise ValueError("berth descriptor must be an object")
+    has_tag_list = "tags" in descriptor or "compatibility_tags" in descriptor
+    has_fields = "provider" in descriptor or "runtime" in descriptor
+    if has_tag_list and has_fields:
+        raise ValueError("berth descriptor must not mix 'tags'/'compatibility_tags' with 'provider'/'runtime'")
+
     tags = descriptor.get("tags")
     if tags is None:
         tags = descriptor.get("compatibility_tags")
