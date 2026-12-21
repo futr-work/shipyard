@@ -58,8 +58,8 @@ def _parse_finite_float(raw: str) -> float:
 
 
 def read_bounded_regular_file(path: Path, label: str, max_bytes: int = MAX_JSON_BYTES) -> str:
-    """Read a regular non-symlink file with a hard byte bound (no unbounded read_bytes)."""
-    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+    """Read a regular non-symlink file with a hard byte bound (non-blocking against FIFOs)."""
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
     try:
         fd = os.open(str(path), flags)
     except OSError as exc:

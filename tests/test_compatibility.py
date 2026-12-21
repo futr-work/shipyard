@@ -1,6 +1,7 @@
 import contextlib
 import io
 import json
+import os
 import tempfile
 import unittest
 from pathlib import Path
@@ -221,6 +222,15 @@ class CompatibilityTests(unittest.TestCase):
             res2 = commission_ship(pkg, dest=harbor, force=True)
             self.assertEqual(res2["compatibility_tags"], res1["compatibility_tags"])
             self.assertEqual(res2["compatibility_tags_source"], res1["compatibility_tags_source"])
+
+            # Non-regular FIFO sidecar fails closed without hanging
+            if hasattr(os, "mkfifo"):
+                fifo_pkg = root / "fifo_pkg"
+                fifo_pkg.mkdir()
+                (fifo_pkg / "ship.yaml").write_text(SAMPLE_SHIP_YAML, encoding="utf-8")
+                os.mkfifo(fifo_pkg / ".shipyard-tags.json")
+                with self.assertRaises(ValueError):
+                    derive_tags({}, fifo_pkg)
 
             # Symlinked sidecar is rejected fail-closed
             real_tags = root / "real-tags.json"
