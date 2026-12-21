@@ -85,6 +85,22 @@ class ConformanceTests(unittest.TestCase):
             self.assertTrue(rc.validate_document(kind, doc))
             doc["compatibility_tags"] = ["provider:aws", "provider:aws"]
             self.assertTrue(rc.validate_document(kind, doc))
+            # Provider-bound runtime constraints enforced by schema
+            for valid_pair in (
+                ["provider:cloudflare", "runtime:workers"],
+                ["provider:aws", "runtime:lambda"],
+                ["provider:gcp", "runtime:cloud-run"],
+                ["runtime:workers"],
+            ):
+                doc["compatibility_tags"] = valid_pair
+                self.assertEqual(rc.validate_document(kind, doc), [], msg=f"{kind} rejected valid {valid_pair}")
+            for invalid_pair in (
+                ["provider:aws", "runtime:workers"],
+                ["provider:cloudflare", "runtime:lambda"],
+                ["provider:hetzner", "runtime:cloud-run"],
+            ):
+                doc["compatibility_tags"] = invalid_pair
+                self.assertTrue(rc.validate_document(kind, doc), msg=f"{kind} accepted invalid {invalid_pair}")
         # JSON Schema uniqueItems numeric equality: 1 == 1.0, True != 1
         self.assertTrue(rc._schema_errors([1, 1.0], {"type": "array", "uniqueItems": True}))
         self.assertEqual(rc._schema_errors([True, 1], {"type": "array", "uniqueItems": True}), [])

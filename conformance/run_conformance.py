@@ -98,6 +98,15 @@ def _schema_errors(value, spec, where="document"):
     if "allOf" in spec:
         for index, sub in enumerate(spec["allOf"]):
             errors.extend(_schema_errors(value, sub, f"{where}.allOf[{index}]"))
+    if "not" in spec:
+        if not _schema_errors(value, spec["not"], where):
+            errors.append(f"{where}: matched disallowed schema")
+    if "if" in spec:
+        if not _schema_errors(value, spec["if"], where):
+            if "then" in spec:
+                errors.extend(_schema_errors(value, spec["then"], f"{where}.then"))
+        elif "else" in spec:
+            errors.extend(_schema_errors(value, spec["else"], f"{where}.else"))
     if isinstance(value, dict):
         for key in spec.get("required", []):
             if key not in value: errors.append(f"{where}: missing {key}")
