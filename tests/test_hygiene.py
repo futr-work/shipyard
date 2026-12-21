@@ -17,7 +17,7 @@ class HygieneBoundaryTests(unittest.TestCase):
             ".glass {\n"
             "  -webkit-mask-composite: xor;\n"
             "  mask-composite: exclude;\n"
-            "  /* task-description-long */\n"
+            "  /* task-description-long ask-for-confirmation-dialog-wrapper */\n"
             "}\n"
         )
         self.assertEqual(self._check_text(css, ".css"), [])
@@ -39,6 +39,10 @@ class HygieneBoundaryTests(unittest.TestCase):
             f"?q=x%3D{'AIza'}{'SyD123456789'}\n",
             f"TOKEN_{'xoxb'}-{'1234567890ab'}\n",
             f"\\u0022{'sk_live'}_{'abcd1234efgh'}\n",
+            f"\\n{'sk'}-{'proj'}-{'a1b2c3d4e5f6g7h8i9j0'}\n",
+            f"%3D{'sk'}-{'ant'}-{'api03-a1b2c3d4e5f6g7h8'}\n",
+            f"\\u0022{'sk'}-{'A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8S9t0U1v2W3x4'}\n",
+            f"TOKEN_{'sk'}-{'proj'}-{'z9y8x7w6v5u4t3s2r1q0'}\n",
         ]
         for sample in samples:
             with self.subTest(sample=sample[:16]):
