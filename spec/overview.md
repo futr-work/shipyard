@@ -39,10 +39,6 @@ tags), records per-category provenance (`compatibility_tags_source`) and `compat
 both the commission result and Logbook receipt, and omits `compatibility_tags` from `pack.v1.json`
 when empty.
 
-**Verified consumer compatibility:** Checked against `futr-work/shipbroker@fcfbbe1db9b7bfdbaa80282f6923ad94d5b7ae38`
-and `futr-work/harbor-app@9e9fa95fab14f6d457267d62c5266736bca641e3` — neither repository vendors
-`pack.v1.schema.json` or rejects unknown top-level `pack.v1.json` fields.
-
 `sy compatibility` evaluates a symmetric four-state truth table (`compatible`, `needs-connector`,
 `incompatible`, `unknown`) so missing metadata never produces a false-negative `incompatible`
 verdict. When `needs-connector` is returned, `connector` carries a symbolic connector identifier

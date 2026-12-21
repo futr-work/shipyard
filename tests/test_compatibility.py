@@ -427,12 +427,23 @@ class CompatibilityTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 check_compatibility(["provider:hetzner", "runtime:container"], {"tags": ["provider:Hetzner", "runtime:container"]})
 
-            # CLI rejects malformed JSON cleanly
-            buf = io.StringIO()
-            with contextlib.redirect_stdout(buf):
-                rc = sy_main(["compatibility", str(pkg), "--berth-json", "{bad", "--json"])
-            self.assertEqual(rc, 1)
-            self.assertFalse(json.loads(buf.getvalue())["ok"])
+            # CLI rejects malformed JSON and duplicate JSON keys cleanly
+            for bad_json in ("{bad", '{"provider":"aws","provider":"hetzner"}'):
+                buf = io.StringIO()
+                with contextlib.redirect_stdout(buf):
+                    rc = sy_main(["compatibility", str(pkg), "--berth-json", bad_json, "--json"])
+                self.assertEqual(rc, 1)
+                self.assertFalse(json.loads(buf.getvalue())["ok"])
+
+            # Wrangler package and its commissioned Harbor agree when overriding with --tag runtime:container
+            self.assertEqual(
+                load_ship_tags(pkg, explicit_tags=["runtime:container"]),
+                ["runtime:container"],
+            )
+            self.assertEqual(
+                load_ship_tags(harbor, explicit_tags=["runtime:container"]),
+                ["runtime:container"],
+            )
 
 
 if __name__ == "__main__":

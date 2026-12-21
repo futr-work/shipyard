@@ -239,19 +239,21 @@ def main(argv: list[str] | None = None) -> int:
             output(result, args.json)
             return 0
         if args.command == "compatibility":
-            from .compatibility import check_compatibility, load_ship_tags
+            from .compatibility import MAX_JSON_BYTES, check_compatibility, load_ship_tags, strict_json_loads
             if args.berth_file is not None:
                 berth_path = Path(args.berth_file)
+                if berth_path.is_symlink():
+                    raise ValueError(f"refusing symlinked berth file: {berth_path}")
                 try:
-                    raw_berth = berth_path.read_text(encoding="utf-8")
+                    raw_bytes = berth_path.read_bytes()
                 except OSError as exc:
                     raise ValueError(f"unable to read berth file {berth_path}: {exc}") from exc
+                if len(raw_bytes) > MAX_JSON_BYTES:
+                    raise ValueError(f"berth file exceeds maximum size ({MAX_JSON_BYTES} bytes): {berth_path}")
+                raw_berth = raw_bytes.decode("utf-8")
             else:
                 raw_berth = args.berth_json
-            try:
-                berth = json.loads(raw_berth)
-            except json.JSONDecodeError as exc:
-                raise ValueError(f"invalid berth JSON: {exc}") from exc
+            berth = strict_json_loads(raw_berth, "berth JSON")
             explicit_tags = [] if args.no_tags else args.tag
             ship_tags = load_ship_tags(args.target, explicit_tags=explicit_tags)
             report = check_compatibility(ship_tags, berth)

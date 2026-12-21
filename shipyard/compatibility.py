@@ -31,6 +31,37 @@ _WRANGLER_FILES = frozenset({"wrangler.toml", "wrangler.json", "wrangler.jsonc"}
 _CONTAINER_FILES = frozenset({"dockerfile", "containerfile"})
 _SHIP_MANIFEST_FILES = ("ship.yaml", "ship.yml", "ship.json")
 SIDECAR_TAGS_FILE = ".shipyard-tags.json"
+MAX_JSON_BYTES = 1024 * 1024
+
+
+def _reject_duplicate_keys(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    obj: dict[str, Any] = {}
+    for key, val in pairs:
+        if key in obj:
+            raise ValueError(f"duplicate JSON key: {key!r}")
+        obj[key] = val
+    return obj
+
+
+def _reject_nonfinite(constant: str) -> Any:
+    raise ValueError(f"non-finite JSON constant not allowed: {constant}")
+
+
+def strict_json_loads(raw: str, label: str = "JSON") -> Any:
+    """Parse JSON strictly, rejecting duplicate object keys and non-finite constants."""
+    try:
+        return json.loads(
+            raw,
+            object_pairs_hook=_reject_duplicate_keys,
+            parse_constant=_reject_nonfinite,
+        )
+    except (json.JSONDecodeError, ValueError) as exc:
+        raise ValueError(f"invalid {label}: {exc}") from exc
+
+
+def _is_coupled_pair(tags: list[str]) -> bool:
+    by_cat = {tag.split(":", 1)[0]: tag.split(":", 1)[1] for tag in tags}
+    return "provider" in by_cat and by_cat.get("runtime") in RUNTIME_PROVIDERS
 
 
 def _load_sidecar_tags(root: Path) -> list[str] | None:
@@ -42,9 +73,12 @@ def _load_sidecar_tags(root: Path) -> list[str] | None:
     if not sidecar.is_file():
         raise ValueError(f"{SIDECAR_TAGS_FILE} must be a regular file in {root}")
     try:
-        raw = json.loads(sidecar.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError) as exc:
+        raw_bytes = sidecar.read_bytes()
+    except OSError as exc:
         raise ValueError(f"invalid {SIDECAR_TAGS_FILE} in {root}: {exc}") from exc
+    if len(raw_bytes) > MAX_JSON_BYTES:
+        raise ValueError(f"{SIDECAR_TAGS_FILE} exceeds maximum size ({MAX_JSON_BYTES} bytes)")
+    raw = strict_json_loads(raw_bytes.decode("utf-8"), f"{SIDECAR_TAGS_FILE} in {root}")
     if isinstance(raw, dict):
         if set(raw) != {"compatibility_tags"}:
             raise ValueError(f"{SIDECAR_TAGS_FILE} object must contain only 'compatibility_tags'")
@@ -155,6 +189,7 @@ def derive_tags_with_metadata(
         if sidecar_tags is not None:
             base_tags = sidecar_tags
             base_source = "sidecar"
+            coupled_bundle = _is_coupled_pair(sidecar_tags)
         else:
             files = {p.name.lower() for p in root.iterdir() if p.is_file() and not p.is_symlink()}
             has_wrangler = bool(_WRANGLER_FILES & files)
@@ -212,21 +247,34 @@ def load_ship_tags(target_dir: str | Path, explicit_tags: list[str] | None = Non
     if pack_path.is_symlink():
         raise ValueError(f"refusing symlinked pack.v1.json in {root}")
     has_ship_manifest = any((root / name).exists() for name in _SHIP_MANIFEST_FILES)
-    has_harbor_marker = (root / "shipyard.toml").exists() or (root / ".shipyard").exists()
+    shipyard_toml = root / "shipyard.toml"
+    shipyard_dir = root / ".shipyard"
+    has_harbor_marker = (
+        (shipyard_toml.is_file() and not shipyard_toml.is_symlink())
+        or (shipyard_dir.is_dir() and not shipyard_dir.is_symlink())
+    )
     if pack_path.is_file():
         if has_ship_manifest and not has_harbor_marker:
             raise ValueError(
                 f"ambiguous target directory {root}: contains both a ship manifest and stray pack.v1.json without shipyard.toml"
             )
         try:
-            pack = json.loads(pack_path.read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError) as exc:
+            raw_bytes = pack_path.read_bytes()
+        except OSError as exc:
             raise ValueError(f"invalid pack.v1.json in {root}: {exc}") from exc
+        if len(raw_bytes) > MAX_JSON_BYTES:
+            raise ValueError(f"pack.v1.json exceeds maximum size ({MAX_JSON_BYTES} bytes)")
+        pack = strict_json_loads(raw_bytes.decode("utf-8"), f"pack.v1.json in {root}")
         if not isinstance(pack, dict):
             raise ValueError(f"pack.v1.json must be an object: {pack_path}")
         raw = pack.get("compatibility_tags")
         base_tags = [] if raw is None else validate_tags(raw)
-        tags, _, _ = _merge_tags_with_metadata(base_tags, declared, base_source="pack")
+        tags, _, _ = _merge_tags_with_metadata(
+            base_tags,
+            declared,
+            base_source="pack",
+            coupled_bundle=_is_coupled_pair(base_tags),
+        )
         return tags
 
     from .broker import load_ship_manifest

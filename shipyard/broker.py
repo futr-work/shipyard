@@ -16,7 +16,7 @@ from pathlib import Path
 from typing import Any
 
 from .adapters import scrubbed_env
-from .compatibility import derive_tags, derive_tags_with_metadata
+from .compatibility import derive_tags, derive_tags_with_metadata, validate_tags
 from .config import render_default_config
 from .logbook import Logbook
 
@@ -1017,6 +1017,8 @@ def compile_ship_to_pack(
     ship: dict[str, Any],
     package_dir: str | Path | None = None,
     tags: list[str] | None = None,
+    *,
+    resolved_tags: list[str] | None = None,
 ) -> dict[str, Any]:
     if ship.get("schema") != SHIP_SCHEMA_ID:
         raise ValueError(f"unsupported ship schema: {ship.get('schema')}")
@@ -1049,7 +1051,10 @@ def compile_ship_to_pack(
         accounts.append({"slot": slot["name"], "scope": scope})
     if "offline_workload" in ship:
         validate_offline_workload(ship["offline_workload"])
-    compatibility_tags = derive_tags(ship, package_dir, explicit_tags=tags)
+    if resolved_tags is not None:
+        compatibility_tags = validate_tags(resolved_tags)
+    else:
+        compatibility_tags = derive_tags(ship, package_dir, explicit_tags=tags)
     pack: dict[str, Any] = {
         "id": ship_id,
         "version": hull["version"],
@@ -1110,7 +1115,7 @@ def commission_ship(
     compat_tags, compat_sources, compat_warnings = derive_tags_with_metadata(
         ship, src, explicit_tags=tags
     )
-    pack = compile_ship_to_pack(ship, src, tags=tags)
+    pack = compile_ship_to_pack(ship, resolved_tags=compat_tags)
     for forbidden_name in ("shipyard.toml", "harbor-binding.json", ".shipyard"):
         candidate = src / forbidden_name
         if candidate.exists() or candidate.is_symlink():
