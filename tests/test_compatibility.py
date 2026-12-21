@@ -104,6 +104,33 @@ class CompatibilityTests(unittest.TestCase):
                 ["provider:aws", "runtime:lambda"],
                 {"tags": ["provider:aws", "runtime:lambda"], "provider": "hetzner"},
             )
+        with self.assertRaises(ValueError):
+            check_compatibility(
+                ["provider:aws", "runtime:lambda"],
+                {"tags": ["provider:aws"], "compatibility_tags": ["runtime:lambda"]},
+            )
+        # Null tags treated as absent
+        self.assertEqual(
+            check_compatibility(
+                ["provider:hetzner", "runtime:container"],
+                {"tags": None, "provider": "hetzner", "runtime": "container"},
+            )["status"],
+            "compatible",
+        )
+
+    def test_commission_and_compatibility_tag_flag_merge_consistently(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            pkg = root / "pkg"
+            pkg.mkdir()
+            (pkg / "ship.yaml").write_text(SAMPLE_SHIP_YAML, encoding="utf-8")
+            (pkg / "Dockerfile").write_text("FROM python:3.12\n", encoding="utf-8")
+
+            harbor = root / "harbor"
+            res = commission_ship(pkg, dest=harbor, tags=["provider:hetzner"])
+            self.assertEqual(res["compatibility_tags"], ["provider:hetzner", "runtime:container"])
+            self.assertEqual(load_ship_tags(pkg, explicit_tags=["provider:hetzner"]), res["compatibility_tags"])
+            self.assertEqual(load_ship_tags(harbor), res["compatibility_tags"])
 
     def test_vocabulary_matches_schemas_and_examples(self):
         data = json.loads((ROOT / "examples" / "compatibility-tags.json").read_text(encoding="utf-8"))

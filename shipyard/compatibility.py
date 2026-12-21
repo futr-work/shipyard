@@ -57,7 +57,7 @@ def derive_tags(
         root = Path(package_dir)
         if not root.exists() or not root.is_dir():
             raise ValueError(f"package_dir must be an existing directory: {root}")
-        files = {p.name.lower() for p in root.iterdir() if p.is_file()}
+        files = {p.name.lower() for p in root.iterdir() if p.is_file() and not p.is_symlink()}
         has_wrangler = bool(_WRANGLER_FILES & files)
         has_container = bool(_CONTAINER_FILES & files)
         if has_wrangler and not has_container:
@@ -77,13 +77,21 @@ def derive_tags(
 
 
 def load_ship_tags(target_dir: str | Path, explicit_tags: list[str] | None = None) -> list[str]:
-    """Resolve compatibility tags from a commissioned Harbor directory (`pack.v1.json`) or Ship package."""
+    """Resolve compatibility tags from a commissioned Harbor directory (`pack.v1.json`) or Ship package.
+
+    When `explicit_tags` is provided, non-empty tags merge per category over the base pack/derived
+    tags (matching `sy commission --tag`); `explicit_tags=[]` clears tags explicitly.
+    """
     root = Path(target_dir).resolve()
     if not root.exists() or not root.is_dir():
         raise ValueError(f"target path must be an existing directory: {root}")
 
     if explicit_tags is not None:
-        return validate_tags(explicit_tags)
+        declared = validate_tags(explicit_tags)
+        if not declared:
+            return []
+    else:
+        declared = None
 
     pack_path = root / "pack.v1.json"
     if pack_path.is_file():
@@ -94,19 +102,28 @@ def load_ship_tags(target_dir: str | Path, explicit_tags: list[str] | None = Non
         if not isinstance(pack, dict):
             raise ValueError(f"pack.v1.json must be an object: {pack_path}")
         raw = pack.get("compatibility_tags")
-        return [] if raw is None else validate_tags(raw)
+        base_tags = [] if raw is None else validate_tags(raw)
+    else:
+        from .broker import load_ship_manifest
 
-    from .broker import load_ship_manifest
+        ship, _ = load_ship_manifest(root)
+        base_tags = derive_tags(ship, root)
 
-    ship, _ = load_ship_manifest(root)
-    return derive_tags(ship, root)
+    if declared is None:
+        return base_tags
+    merged = {tag.split(":", 1)[0]: tag for tag in base_tags}
+    for tag in declared:
+        merged[tag.split(":", 1)[0]] = tag
+    return sorted(merged.values())
 
 
 def _descriptor_tags(descriptor: dict[str, Any]) -> tuple[str | None, str | None]:
     if not isinstance(descriptor, dict):
         raise ValueError("berth descriptor must be an object")
-    has_tag_list = "tags" in descriptor or "compatibility_tags" in descriptor
-    has_fields = "provider" in descriptor or "runtime" in descriptor
+    if descriptor.get("tags") is not None and descriptor.get("compatibility_tags") is not None:
+        raise ValueError("berth descriptor must not specify both 'tags' and 'compatibility_tags'")
+    has_tag_list = descriptor.get("tags") is not None or descriptor.get("compatibility_tags") is not None
+    has_fields = descriptor.get("provider") is not None or descriptor.get("runtime") is not None
     if has_tag_list and has_fields:
         raise ValueError("berth descriptor must not mix 'tags'/'compatibility_tags' with 'provider'/'runtime'")
 
