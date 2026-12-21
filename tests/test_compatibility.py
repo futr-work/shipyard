@@ -465,6 +465,56 @@ class CompatibilityTests(unittest.TestCase):
                 ["runtime:container"],
             )
 
+    def test_cli_compatibility_fail_closed_exit_codes(self):
+        from unittest import mock
+
+        with tempfile.TemporaryDirectory() as folder:
+            pkg = Path(folder) / "pkg"
+            pkg.mkdir()
+            (pkg / "ship.yaml").write_text(SAMPLE_SHIP_YAML, encoding="utf-8")
+
+            # Incompatible verdict -> exit 1 and ok=False (JSON and human output)
+            for extra_args in (["--json"], []):
+                buf = io.StringIO()
+                with contextlib.redirect_stdout(buf):
+                    rc = sy_main([
+                        "compatibility",
+                        str(pkg),
+                        "--tag",
+                        "provider:cloudflare",
+                        "--tag",
+                        "runtime:workers",
+                        "--berth-json",
+                        json.dumps({"provider": "hetzner", "runtime": "container"}),
+                        *extra_args,
+                    ])
+                self.assertEqual(rc, 1)
+                if extra_args:
+                    payload = json.loads(buf.getvalue())
+                    self.assertFalse(payload["ok"])
+                    self.assertEqual(payload["status"], "incompatible")
+                else:
+                    self.assertIn("incompatible", buf.getvalue())
+
+            # Unexpected or missing status from check_compatibility fails closed (exit 1)
+            for bogus in ({"status": "conflict"}, {"status": None}, {}):
+                buf = io.StringIO()
+                with mock.patch("shipyard.compatibility.check_compatibility", return_value=bogus):
+                    with contextlib.redirect_stdout(buf):
+                        rc = sy_main([
+                            "compatibility",
+                            str(pkg),
+                            "--tag",
+                            "provider:hetzner",
+                            "--tag",
+                            "runtime:container",
+                            "--berth-json",
+                            json.dumps({"provider": "hetzner", "runtime": "container"}),
+                            "--json",
+                        ])
+                self.assertEqual(rc, 1)
+                self.assertFalse(json.loads(buf.getvalue())["ok"])
+
 
 if __name__ == "__main__":
     unittest.main()

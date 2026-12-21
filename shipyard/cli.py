@@ -251,9 +251,13 @@ def main(argv: list[str] | None = None) -> int:
             explicit_tags = [] if args.no_tags else args.tag
             ship_tags = load_ship_tags(args.target, explicit_tags=explicit_tags)
             report = check_compatibility(ship_tags, berth)
-            result = {"ok": True, "ship_tags": ship_tags, **report}
+            status = report.get("status")
+            if status not in {"compatible", "needs-connector", "unknown", "incompatible"}:
+                raise ValueError(f"unexpected compatibility status: {status!r}")
+            is_ok = status in {"compatible", "needs-connector", "unknown"}
+            result = {**report, "ship_tags": ship_tags, "ok": is_ok}
             output(result, args.json)
-            return 0
+            return 0 if is_ok else 1
         if args.command == "launch":
             from .broker import launch_ship
             result = launch_ship(
