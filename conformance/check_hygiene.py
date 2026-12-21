@@ -8,9 +8,11 @@ MAX_BYTES = 2 * 1024 * 1024
 EXTRA_MAX_BYTES = 256 * 1024
 _slash = chr(47); _backslash = chr(92)
 PATH_PATTERNS = [re.compile(_slash + r"(?:(?:Users|home)/[^/\s]+/|var/lib/[^/\s]+/)", re.I), re.compile(re.escape("C:" + _backslash + "Users" + _backslash), re.I)]
+_SK_PREFIX = r"(?:(?<![A-Za-z])|(?<=\\[nrt])|(?<=%[0-9A-Fa-f]{2})|(?<=\\u[0-9A-Fa-f]{4})|(?<=\\x[0-9A-Fa-f]{2}))sk-"
 SECRET_PATTERNS = [
     re.compile(r"(?i)\b(?:api[_-]?key|secret|password|token)\b[\"']?\s*[:=]\s*[\"']?[A-Za-z0-9_./+\-=]{12,}[\"']?"),
-    re.compile(r"\bAKIA[0-9A-Z]{16}\b"), re.compile(r"(?:sk_live_|sk-|ghp_|github_pat_|AIza|xox[baprs]-)[A-Za-z0-9_\-/]{8,}"),
+    re.compile(r"\bAKIA[0-9A-Z]{16}\b"),
+    re.compile(r"(?:" + _SK_PREFIX + r"|sk_live_|ghp_|github_pat_|AIza|xox[baprs]-)[A-Za-z0-9_\-/]{8,}"),
     re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----"),
 ]
 BINARY_EXTENSIONS = {".png", ".jpg", ".jpeg", ".ico", ".pdf", ".woff", ".zip"}
