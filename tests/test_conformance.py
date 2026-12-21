@@ -104,6 +104,14 @@ class ConformanceTests(unittest.TestCase):
         # JSON Schema uniqueItems numeric equality: 1 == 1.0, True != 1
         self.assertTrue(rc._schema_errors([1, 1.0], {"type": "array", "uniqueItems": True}))
         self.assertEqual(rc._schema_errors([True, 1], {"type": "array", "uniqueItems": True}), [])
+        # Direct unit tests for contains (empty array), if/then/else, not, and allOf
+        self.assertTrue(rc._schema_errors([], {"type": "array", "contains": {"const": "a"}}))
+        self.assertEqual(rc._schema_errors([], {"type": "array", "contains": {"const": "a"}, "minContains": 0}), [])
+        self.assertEqual(rc._schema_errors("x", {"if": {"const": "x"}}), [])
+        self.assertTrue(rc._schema_errors("y", {"if": {"const": "x"}, "else": {"const": "z"}}))
+        self.assertEqual(rc._schema_errors("z", {"if": {"const": "x"}, "else": {"const": "z"}}), [])
+        self.assertTrue(rc._schema_errors("a", {"not": {"const": "a"}}))
+        self.assertEqual(rc._schema_errors("b", {"not": {"const": "a"}}), [])
 
     def test_hygiene_fail_closed_and_extra_literals(self):
         with tempfile.TemporaryDirectory() as folder:

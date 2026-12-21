@@ -29,6 +29,27 @@ def _check_provider_runtime_pair(provider: str | None, runtime: str | None) -> N
 
 _WRANGLER_FILES = frozenset({"wrangler.toml", "wrangler.json", "wrangler.jsonc"})
 _CONTAINER_FILES = frozenset({"dockerfile", "containerfile"})
+_SHIP_MANIFEST_FILES = ("ship.yaml", "ship.yml", "ship.json")
+SIDECAR_TAGS_FILE = ".shipyard-tags.json"
+
+
+def _load_sidecar_tags(root: Path) -> list[str] | None:
+    sidecar = root / SIDECAR_TAGS_FILE
+    if sidecar.is_symlink():
+        raise ValueError(f"refusing symlinked {SIDECAR_TAGS_FILE} in {root}")
+    if not sidecar.exists():
+        return None
+    if not sidecar.is_file():
+        raise ValueError(f"{SIDECAR_TAGS_FILE} must be a regular file in {root}")
+    try:
+        raw = json.loads(sidecar.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        raise ValueError(f"invalid {SIDECAR_TAGS_FILE} in {root}: {exc}") from exc
+    if isinstance(raw, dict):
+        if set(raw) != {"compatibility_tags"}:
+            raise ValueError(f"{SIDECAR_TAGS_FILE} object must contain only 'compatibility_tags'")
+        raw = raw["compatibility_tags"]
+    return validate_tags(raw)
 
 
 def validate_tags(tags: Any) -> list[str]:
@@ -47,19 +68,112 @@ def validate_tags(tags: Any) -> list[str]:
     return sorted(tags)
 
 
-def _merge_tags(base_tags: list[str], declared: list[str] | None) -> list[str]:
+def _merge_tags_with_metadata(
+    base_tags: list[str],
+    declared: list[str] | None,
+    *,
+    base_source: str = "inferred",
+    coupled_bundle: bool = False,
+) -> tuple[list[str], dict[str, str], list[str]]:
+    base_map = {tag.split(":", 1)[0]: tag for tag in validate_tags(base_tags)}
     if declared is None:
-        return validate_tags(base_tags)
-    base_map = {tag.split(":", 1)[0]: tag for tag in base_tags}
-    declared_map = {tag.split(":", 1)[0]: tag for tag in declared}
+        sources = {cat: base_source for cat in sorted(base_map)}
+        return sorted(base_map.values()), sources, []
+
+    declared_map = {tag.split(":", 1)[0]: tag for tag in validate_tags(declared)}
+    warnings: list[str] = []
+
+    if coupled_bundle and base_map:
+        # Inferred bundle (e.g. wrangler.* -> provider:cloudflare + runtime:workers):
+        # keep companion inferred tags ONLY when explicit tags confirm the bundle without
+        # changing any inferred category; overriding any category drops the whole bundle.
+        overrides_bundle = any(
+            cat in base_map and declared_map[cat] != base_map[cat] for cat in declared_map
+        )
+        if overrides_bundle:
+            warnings.append(
+                f"explicit tags {sorted(declared_map.values())} overrode inferred bundle "
+                f"{sorted(base_map.values())}; dropped inferred bundle tags"
+            )
+            sources = {cat: "explicit" for cat in sorted(declared_map)}
+            return sorted(declared_map.values()), sources, warnings
+
     merged = {**base_map, **declared_map}
     provider_val = merged["provider"].split(":", 1)[1] if "provider" in merged else None
     runtime_val = merged["runtime"].split(":", 1)[1] if "runtime" in merged else None
     try:
         _check_provider_runtime_pair(provider_val, runtime_val)
     except ValueError:
+        warnings.append(
+            f"explicit tags {sorted(declared_map.values())} conflicted with {base_source} tags "
+            f"{sorted(base_map.values())}; dropped {base_source} tags"
+        )
         merged = dict(declared_map)
-    return validate_tags(sorted(merged.values()))
+        sources = {cat: "explicit" for cat in sorted(merged)}
+        return sorted(merged.values()), sources, warnings
+
+    sources = {
+        cat: ("explicit" if cat in declared_map else base_source)
+        for cat in sorted(merged)
+    }
+    return validate_tags(sorted(merged.values())), sources, warnings
+
+
+def derive_tags_with_metadata(
+    ship: dict[str, Any],
+    package_dir: str | Path | None = None,
+    explicit_tags: list[str] | None = None,
+) -> tuple[list[str], dict[str, str], list[str]]:
+    """Derive compatibility tags along with per-category provenance and non-fatal warnings.
+
+    Precedence:
+      1. `explicit_tags=[]` explicitly suppresses sidecar and marker inference.
+      2. Optional Shipyard-owned `.shipyard-tags.json` sidecar (outside `ship.v1`).
+      3. Top-level regular non-symlink build markers (`wrangler.*` or `Dockerfile`/`Containerfile`).
+      4. Non-empty `explicit_tags` merged over sidecar/inferred base (dropping coupled inferred
+         bundles when any inferred category is overridden).
+    """
+    if not isinstance(ship, dict):
+        raise ValueError("ship must be an object")
+    if explicit_tags is not None:
+        declared = validate_tags(explicit_tags)
+        if not declared:
+            return [], {}, []
+    else:
+        declared = None
+
+    base_tags: list[str] = []
+    base_source = "inferred"
+    coupled_bundle = False
+    warnings: list[str] = []
+
+    if package_dir is not None:
+        root = Path(package_dir)
+        if not root.exists() or not root.is_dir():
+            raise ValueError(f"package_dir must be an existing directory: {root}")
+        sidecar_tags = _load_sidecar_tags(root)
+        if sidecar_tags is not None:
+            base_tags = sidecar_tags
+            base_source = "sidecar"
+        else:
+            files = {p.name.lower() for p in root.iterdir() if p.is_file() and not p.is_symlink()}
+            has_wrangler = bool(_WRANGLER_FILES & files)
+            has_container = bool(_CONTAINER_FILES & files)
+            if has_wrangler and not has_container:
+                base_tags = ["provider:cloudflare", "runtime:workers"]
+                coupled_bundle = True
+            elif has_container and not has_wrangler:
+                base_tags = ["runtime:container"]
+            elif has_wrangler and has_container and declared is None:
+                warnings.append(
+                    "ambiguous build markers (wrangler.* and Dockerfile/Containerfile both present); "
+                    "emitting no inferred tags until disambiguated via --tag or .shipyard-tags.json"
+                )
+
+    tags, sources, merge_warnings = _merge_tags_with_metadata(
+        base_tags, declared, base_source=base_source, coupled_bundle=coupled_bundle
+    )
+    return tags, sources, warnings + merge_warnings
 
 
 def derive_tags(
@@ -67,40 +181,14 @@ def derive_tags(
     package_dir: str | Path | None = None,
     explicit_tags: list[str] | None = None,
 ) -> list[str]:
-    """Infer compatibility tags from build markers; explicit tags override inference.
+    """Infer compatibility tags from sidecar/build markers; explicit tags override inference.
 
     Note: `ship.v1` is owned by `futr-work/shipbroker` (currently `additionalProperties: false`),
     so `derive_tags` never reads undeclared `ship.v1` fields. Passing `explicit_tags=[]`
-    explicitly suppresses marker inference. When both `wrangler.*` and `Dockerfile`/`Containerfile`
-    are present as top-level regular files without explicit tags, inference is non-fatal and
-    emits `[]` (yielding `unknown` until disambiguated with `--tag`).
+    explicitly suppresses sidecar and marker inference.
     """
-    if not isinstance(ship, dict):
-        raise ValueError("ship must be an object")
-    if explicit_tags is not None:
-        declared = validate_tags(explicit_tags)
-        if not declared:
-            return []
-    else:
-        declared = None
-
-    inferred: dict[str, str] = {}
-    if package_dir is not None:
-        root = Path(package_dir)
-        if not root.exists() or not root.is_dir():
-            raise ValueError(f"package_dir must be an existing directory: {root}")
-        files = {p.name.lower() for p in root.iterdir() if p.is_file() and not p.is_symlink()}
-        has_wrangler = bool(_WRANGLER_FILES & files)
-        has_container = bool(_CONTAINER_FILES & files)
-        if has_wrangler and not has_container:
-            inferred["provider"] = "provider:cloudflare"
-            inferred["runtime"] = "runtime:workers"
-        elif has_container and not has_wrangler:
-            inferred["runtime"] = "runtime:container"
-        # If both markers exist, leave inferred empty (non-fatal) so callers see `unknown`
-        # unless disambiguated via explicit_tags.
-
-    return _merge_tags(sorted(inferred.values()), declared)
+    tags, _, _ = derive_tags_with_metadata(ship, package_dir, explicit_tags=explicit_tags)
+    return tags
 
 
 def load_ship_tags(target_dir: str | Path, explicit_tags: list[str] | None = None) -> list[str]:
@@ -121,7 +209,15 @@ def load_ship_tags(target_dir: str | Path, explicit_tags: list[str] | None = Non
         declared = None
 
     pack_path = root / "pack.v1.json"
+    if pack_path.is_symlink():
+        raise ValueError(f"refusing symlinked pack.v1.json in {root}")
+    has_ship_manifest = any((root / name).exists() for name in _SHIP_MANIFEST_FILES)
+    has_harbor_marker = (root / "shipyard.toml").exists() or (root / ".shipyard").exists()
     if pack_path.is_file():
+        if has_ship_manifest and not has_harbor_marker:
+            raise ValueError(
+                f"ambiguous target directory {root}: contains both a ship manifest and stray pack.v1.json without shipyard.toml"
+            )
         try:
             pack = json.loads(pack_path.read_text(encoding="utf-8"))
         except (OSError, json.JSONDecodeError) as exc:
@@ -130,13 +226,13 @@ def load_ship_tags(target_dir: str | Path, explicit_tags: list[str] | None = Non
             raise ValueError(f"pack.v1.json must be an object: {pack_path}")
         raw = pack.get("compatibility_tags")
         base_tags = [] if raw is None else validate_tags(raw)
-    else:
-        from .broker import load_ship_manifest
+        tags, _, _ = _merge_tags_with_metadata(base_tags, declared, base_source="pack")
+        return tags
 
-        ship, _ = load_ship_manifest(root)
-        base_tags = derive_tags(ship, root)
+    from .broker import load_ship_manifest
 
-    return _merge_tags(base_tags, declared)
+    ship, _ = load_ship_manifest(root)
+    return derive_tags(ship, root, explicit_tags=declared)
 
 
 def _descriptor_tags(descriptor: dict[str, Any]) -> tuple[str | None, str | None]:
@@ -169,10 +265,9 @@ def _descriptor_tags(descriptor: dict[str, Any]) -> tuple[str | None, str | None
         if value is not None:
             if not isinstance(value, str):
                 raise ValueError(f"berth {category} must be a string")
-            cleaned = value.strip().lower()
-            if f"{category}:{cleaned}" not in VALID_TAGS:
+            if f"{category}:{value}" not in VALID_TAGS:
                 raise ValueError(f"berth {category} is not in the compatibility vocabulary: {value!r}")
-            values[category] = cleaned
+            values[category] = value
     _check_provider_runtime_pair(values["provider"], values["runtime"])
     return values["provider"], values["runtime"]
 

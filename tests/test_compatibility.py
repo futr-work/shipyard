@@ -8,7 +8,17 @@ from pathlib import Path
 from conformance import run_conformance
 from shipyard.broker import commission_ship, compile_ship_to_pack
 from shipyard.cli import main as sy_main
-from shipyard.compatibility import PROVIDERS, RUNTIMES, check_compatibility, derive_tags, load_ship_tags, validate_tags
+from shipyard.compatibility import (
+    PROVIDERS,
+    RUNTIME_PROVIDERS,
+    RUNTIMES,
+    check_compatibility,
+    derive_tags,
+    derive_tags_with_metadata,
+    load_ship_tags,
+    validate_tags,
+)
+from shipyard.logbook import Logbook
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -74,21 +84,27 @@ class CompatibilityTests(unittest.TestCase):
             (root / "wrangler.toml").write_text("name = 'worker'\n", encoding="utf-8")
             self.assertEqual(derive_tags({}, root), ["provider:cloudflare", "runtime:workers"])
             # Confirming an inferred tag preserves the companion tag
-            self.assertEqual(
-                derive_tags({}, root, explicit_tags=["provider:cloudflare"]),
-                ["provider:cloudflare", "runtime:workers"],
-            )
-            # Overriding with a conflicting provider drops the incompatible inferred runtime
-            self.assertEqual(derive_tags({}, root, explicit_tags=["provider:aws"]), ["provider:aws"])
-            # Portable runtime override merges cleanly
-            self.assertEqual(
-                derive_tags({}, root, explicit_tags=["runtime:container"]),
-                ["provider:cloudflare", "runtime:container"],
-            )
+            tags, sources, warnings = derive_tags_with_metadata({}, root, explicit_tags=["provider:cloudflare"])
+            self.assertEqual(tags, ["provider:cloudflare", "runtime:workers"])
+            self.assertEqual(sources, {"provider": "explicit", "runtime": "inferred"})
+            self.assertEqual(warnings, [])
+            # Overriding with a conflicting provider drops the entire inferred bundle with a warning
+            tags, sources, warnings = derive_tags_with_metadata({}, root, explicit_tags=["provider:aws"])
+            self.assertEqual(tags, ["provider:aws"])
+            self.assertEqual(sources, {"provider": "explicit"})
+            self.assertEqual(len(warnings), 1)
+            # Overriding the inferred runtime also drops the coupled inferred provider (no orphaned provider:cloudflare)
+            tags, sources, warnings = derive_tags_with_metadata({}, root, explicit_tags=["runtime:container"])
+            self.assertEqual(tags, ["runtime:container"])
+            self.assertEqual(sources, {"runtime": "explicit"})
+            self.assertEqual(len(warnings), 1)
 
-            # Both markers present -> non-fatal [] unless disambiguated via explicit_tags
+            # Both markers present -> non-fatal [] with warning unless disambiguated via explicit_tags
             (root / "Dockerfile").write_text("FROM python:3.12\n", encoding="utf-8")
-            self.assertEqual(derive_tags({}, root), [])
+            tags, sources, warnings = derive_tags_with_metadata({}, root)
+            self.assertEqual(tags, [])
+            self.assertEqual(sources, {})
+            self.assertEqual(len(warnings), 1)
             self.assertEqual(
                 derive_tags({}, root, explicit_tags=["provider:hetzner", "runtime:container"]),
                 ["provider:hetzner", "runtime:container"],
@@ -154,6 +170,23 @@ class CompatibilityTests(unittest.TestCase):
             harbor = root / "harbor"
             res = commission_ship(pkg, dest=harbor, tags=["provider:hetzner"])
             self.assertEqual(res["compatibility_tags"], ["provider:hetzner", "runtime:container"])
+            self.assertEqual(
+                res["compatibility_tags_source"],
+                {"provider": "explicit", "runtime": "inferred"},
+            )
+            self.assertEqual(res["compatibility_warnings"], [])
+            # Logbook receipt records tag provenance durably
+            book = Logbook(harbor / ".shipyard")
+            try:
+                entries = book.list_memory(scope="compat-demo", kind="receipt")
+            finally:
+                book.close()
+            receipt_body = json.loads(entries[0]["content"])
+            self.assertEqual(receipt_body["compatibility_tags"], ["provider:hetzner", "runtime:container"])
+            self.assertEqual(
+                receipt_body["compatibility_tags_source"],
+                {"provider": "explicit", "runtime": "inferred"},
+            )
             self.assertEqual(load_ship_tags(pkg, explicit_tags=["provider:hetzner"]), res["compatibility_tags"])
             self.assertEqual(load_ship_tags(harbor), res["compatibility_tags"])
             # Harbor and source package produce identical tags when overriding provider with --tag
@@ -166,6 +199,66 @@ class CompatibilityTests(unittest.TestCase):
                 ["provider:aws", "runtime:container"],
             )
 
+    def test_sidecar_tags_persist_across_force_recommission_and_reject_symlinks(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            pkg = root / "pkg"
+            pkg.mkdir()
+            (pkg / "ship.yaml").write_text(SAMPLE_SHIP_YAML, encoding="utf-8")
+            (pkg / "Dockerfile").write_text("FROM python:3.12\n", encoding="utf-8")
+            (pkg / ".shipyard-tags.json").write_text(
+                json.dumps({"compatibility_tags": ["provider:hetzner", "runtime:container"]}),
+                encoding="utf-8",
+            )
+            harbor = root / "harbor"
+            res1 = commission_ship(pkg, dest=harbor)
+            self.assertEqual(res1["compatibility_tags"], ["provider:hetzner", "runtime:container"])
+            self.assertEqual(
+                res1["compatibility_tags_source"],
+                {"provider": "sidecar", "runtime": "sidecar"},
+            )
+            # Re-commissioning with --force without --tag preserves sidecar tags deterministically
+            res2 = commission_ship(pkg, dest=harbor, force=True)
+            self.assertEqual(res2["compatibility_tags"], res1["compatibility_tags"])
+            self.assertEqual(res2["compatibility_tags_source"], res1["compatibility_tags_source"])
+
+            # Symlinked sidecar is rejected fail-closed
+            real_tags = root / "real-tags.json"
+            real_tags.write_text('["provider:aws"]', encoding="utf-8")
+            (pkg / ".shipyard-tags.json").unlink()
+            try:
+                (pkg / ".shipyard-tags.json").symlink_to(real_tags)
+            except (OSError, NotImplementedError):
+                return
+            with self.assertRaises(ValueError):
+                derive_tags({}, pkg)
+
+    def test_load_ship_tags_rejects_stray_or_symlinked_pack(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            pkg = root / "pkg"
+            pkg.mkdir()
+            (pkg / "ship.yaml").write_text(SAMPLE_SHIP_YAML, encoding="utf-8")
+            (pkg / "pack.v1.json").write_text(
+                json.dumps({"compatibility_tags": ["provider:aws", "runtime:lambda"]}),
+                encoding="utf-8",
+            )
+            with self.assertRaises(ValueError):
+                load_ship_tags(pkg)
+
+            # Symlinked pack.v1.json is rejected even in a harbor directory
+            harbor = root / "harbor"
+            harbor.mkdir()
+            (harbor / "shipyard.toml").write_text("", encoding="utf-8")
+            real_pack = root / "real-pack.json"
+            real_pack.write_text(json.dumps({"compatibility_tags": ["provider:hetzner"]}), encoding="utf-8")
+            try:
+                (harbor / "pack.v1.json").symlink_to(real_pack)
+            except (OSError, NotImplementedError):
+                return
+            with self.assertRaises(ValueError):
+                load_ship_tags(harbor)
+
     def test_vocabulary_matches_schemas_and_examples(self):
         data = json.loads((ROOT / "examples" / "compatibility-tags.json").read_text(encoding="utf-8"))
         self.assertEqual(data["vocabulary"]["providers"], [f"provider:{p}" for p in PROVIDERS])
@@ -173,13 +266,24 @@ class CompatibilityTests(unittest.TestCase):
         expected_pattern = f"^(provider:({'|'.join(PROVIDERS)})|runtime:({'|'.join(RUNTIMES)}))$"
         for name in ("formula.v1.schema.json", "pack.v1.schema.json"):
             schema = json.loads((ROOT / "spec" / "schemas" / name).read_text(encoding="utf-8"))
-            self.assertEqual(schema["properties"]["compatibility_tags"]["items"]["pattern"], expected_pattern)
+            compat_spec = schema["properties"]["compatibility_tags"]
+            self.assertEqual(compat_spec["items"]["pattern"], expected_pattern)
+            # Verify schema if/then provider exclusions stay in exact lockstep with RUNTIME_PROVIDERS
+            if_rules = {
+                clause["if"]["contains"]["const"]: set(clause["then"]["not"]["contains"]["enum"])
+                for clause in compat_spec["allOf"]
+                if "if" in clause
+            }
+            self.assertEqual(set(if_rules), {f"runtime:{rt}" for rt in RUNTIME_PROVIDERS})
+            for rt, allowed in RUNTIME_PROVIDERS.items():
+                expected_disallowed = {f"provider:{p}" for p in PROVIDERS if p not in allowed}
+                self.assertEqual(if_rules[f"runtime:{rt}"], expected_disallowed, msg=f"{name} drift for {rt}")
 
-    def test_null_compatibility_tags_treated_as_absent_in_compile(self):
+    def test_absent_tags_omitted_in_compile(self):
         ship = {
             "schema": "https://futr.work/shipbroker/spec/schemas/ship.v1.schema.json",
             "hull": {
-                "id": "null-tag-ship",
+                "id": "no-tag-ship",
                 "version": "1.0.0",
                 "node_kind": "ship",
                 "vessel_class": "tugboat",
@@ -193,9 +297,8 @@ class CompatibilityTests(unittest.TestCase):
             "cargo": {},
             "logbook": {},
             "sea_trials": {},
-            "compatibility_tags": None,
         }
-        pack = compile_ship_to_pack(ship)
+        pack = compile_ship_to_pack(ship, tags=None)
         self.assertNotIn("compatibility_tags", pack)
         self.assertEqual(run_conformance.validate_document("pack", pack), [])
 
@@ -299,6 +402,30 @@ class CompatibilityTests(unittest.TestCase):
                 rc = sy_main(["compatibility", str(pkg), "--berth-file", str(berth_file), "--json"])
             self.assertEqual(rc, 0)
             self.assertEqual(json.loads(buf.getvalue())["status"], "compatible")
+
+            # CLI --no-tags suppresses marker inference on both commission and compatibility
+            harbor_cleared = root / "harbor_cleared"
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                rc = sy_main(["commission", str(pkg), "--dest", str(harbor_cleared), "--no-tags", "--json"])
+            self.assertEqual(rc, 0)
+            cleared_res = json.loads(buf.getvalue())
+            self.assertEqual(cleared_res["compatibility_tags"], [])
+            self.assertEqual(cleared_res["compatibility_tags_source"], {})
+
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                rc = sy_main(["compatibility", str(pkg), "--berth-file", str(berth_file), "--no-tags", "--json"])
+            self.assertEqual(rc, 0)
+            cleared_compat = json.loads(buf.getvalue())
+            self.assertEqual(cleared_compat["ship_tags"], [])
+            self.assertEqual(cleared_compat["status"], "unknown")
+
+            # Berth scalar and tags forms both strictly enforce canonical lowercase
+            with self.assertRaises(ValueError):
+                check_compatibility(["provider:hetzner", "runtime:container"], {"provider": "Hetzner", "runtime": "container"})
+            with self.assertRaises(ValueError):
+                check_compatibility(["provider:hetzner", "runtime:container"], {"tags": ["provider:Hetzner", "runtime:container"]})
 
             # CLI rejects malformed JSON cleanly
             buf = io.StringIO()

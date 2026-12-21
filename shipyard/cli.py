@@ -98,7 +98,9 @@ def parser() -> argparse.ArgumentParser:
     commission.add_argument("package", help="Path to Shipbroker package directory containing ship.yaml or ship.json.")
     commission.add_argument("--dest", default=None, help="Destination Harbor directory (default: .harbor/<ship_id>).")
     commission.add_argument("--force", action="store_true", help="Overwrite an existing Harbor directory.")
-    commission.add_argument("--tag", action="append", default=None, help="Explicit compatibility tag (repeatable, e.g. --tag provider:hetzner --tag runtime:container).")
+    commission_tags = commission.add_mutually_exclusive_group()
+    commission_tags.add_argument("--tag", action="append", default=None, help="Explicit compatibility tag (repeatable, e.g. --tag provider:hetzner --tag runtime:container).")
+    commission_tags.add_argument("--no-tags", action="store_true", help="Explicitly clear/suppress compatibility tags (ignores sidecar and build markers).")
     commission.add_argument("--json", action="store_true", help="Emit structured JSON output.")
     compat = sub.add_parser(
         "compatibility",
@@ -108,7 +110,9 @@ def parser() -> argparse.ArgumentParser:
     berth_group = compat.add_mutually_exclusive_group(required=True)
     berth_group.add_argument("--berth-json", default=None, help="Inline JSON berth descriptor (e.g. '{\"provider\":\"hetzner\",\"runtime\":\"container\"}').")
     berth_group.add_argument("--berth-file", default=None, help="Path to a JSON file containing a berth descriptor.")
-    compat.add_argument("--tag", action="append", default=None, help="Override Ship compatibility tags (repeatable).")
+    compat_tags = compat.add_mutually_exclusive_group()
+    compat_tags.add_argument("--tag", action="append", default=None, help="Override Ship compatibility tags (repeatable).")
+    compat_tags.add_argument("--no-tags", action="store_true", help="Explicitly clear Ship compatibility tags.")
     compat.add_argument("--json", action="store_true", help="Emit structured JSON output.")
     launch = sub.add_parser(
         "launch",
@@ -230,7 +234,8 @@ def main(argv: list[str] | None = None) -> int:
             return 0
         if args.command == "commission":
             from .broker import commission_ship
-            result = commission_ship(args.package, args.dest, args.force, tags=args.tag)
+            explicit_tags = [] if args.no_tags else args.tag
+            result = commission_ship(args.package, args.dest, args.force, tags=explicit_tags)
             output(result, args.json)
             return 0
         if args.command == "compatibility":
@@ -247,7 +252,8 @@ def main(argv: list[str] | None = None) -> int:
                 berth = json.loads(raw_berth)
             except json.JSONDecodeError as exc:
                 raise ValueError(f"invalid berth JSON: {exc}") from exc
-            ship_tags = load_ship_tags(args.target, explicit_tags=args.tag)
+            explicit_tags = [] if args.no_tags else args.tag
+            ship_tags = load_ship_tags(args.target, explicit_tags=explicit_tags)
             report = check_compatibility(ship_tags, berth)
             result = {"ok": True, "ship_tags": ship_tags, **report}
             output(result, args.json)

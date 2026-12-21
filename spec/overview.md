@@ -29,12 +29,19 @@ Both JSON Schemas enforce uniqueness and per-category cardinality via Draft 2020
 
 `ship.v1` is owned exclusively by `futr-work/shipbroker` (currently `additionalProperties: false`);
 Shipyard never redefines `ship.v1` or reads undeclared `ship.v1` fields. Instead, `sy commission`
-derives tags from top-level regular build-marker files (`wrangler.toml`/`wrangler.json`/`wrangler.jsonc`
-→ `provider:cloudflare` + `runtime:workers`; `Dockerfile`/`Containerfile` → `runtime:container`;
-if both marker sets exist together, inference is non-fatal and emits `[]` until disambiguated via
-`--tag`), accepts explicit `--tag` overrides, and omits `compatibility_tags` from `pack.v1.json`
-when empty (packages with a top-level `wrangler.*` or `Dockerfile`/`Containerfile` will record the
-derived `compatibility_tags` in `pack.v1.json` on commission/re-commission).
+derives tags from an optional Shipyard-owned `.shipyard-tags.json` sidecar (for deterministic
+re-commissioning across `--force` runs) or top-level regular non-symlink build-marker files
+(`wrangler.toml`/`wrangler.json`/`wrangler.jsonc` → coupled bundle `provider:cloudflare` +
+`runtime:workers`; `Dockerfile`/`Containerfile` → `runtime:container`; if both marker sets exist
+together, inference is non-fatal and emits `[]` with a warning until disambiguated via `--tag` or
+`.shipyard-tags.json`). `sy commission` accepts explicit `--tag` overrides (or `--no-tags` to clear
+tags), records per-category provenance (`compatibility_tags_source`) and `compatibility_warnings` in
+both the commission result and Logbook receipt, and omits `compatibility_tags` from `pack.v1.json`
+when empty.
+
+**Verified consumer compatibility:** Checked against `futr-work/shipbroker@fcfbbe1db9b7bfdbaa80282f6923ad94d5b7ae38`
+and `futr-work/harbor-app@9e9fa95fab14f6d457267d62c5266736bca641e3` — neither repository vendors
+`pack.v1.schema.json` or rejects unknown top-level `pack.v1.json` fields.
 
 `sy compatibility` evaluates a symmetric four-state truth table (`compatible`, `needs-connector`,
 `incompatible`, `unknown`) so missing metadata never produces a false-negative `incompatible`

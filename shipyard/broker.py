@@ -16,7 +16,7 @@ from pathlib import Path
 from typing import Any
 
 from .adapters import scrubbed_env
-from .compatibility import derive_tags
+from .compatibility import derive_tags, derive_tags_with_metadata
 from .config import render_default_config
 from .logbook import Logbook
 
@@ -1107,6 +1107,9 @@ def commission_ship(
 ) -> dict[str, Any]:
     src = Path(package_dir).resolve()
     ship, manifest_path = load_ship_manifest(src)
+    compat_tags, compat_sources, compat_warnings = derive_tags_with_metadata(
+        ship, src, explicit_tags=tags
+    )
     pack = compile_ship_to_pack(ship, src, tags=tags)
     for forbidden_name in ("shipyard.toml", "harbor-binding.json", ".shipyard"):
         candidate = src / forbidden_name
@@ -1146,7 +1149,17 @@ def commission_ship(
             ship["logbook"]["scope"],
             "receipt",
             f"commission:{ship_id}:{pack['version']}:{digest[:12]}",
-            json.dumps({"event": "ship_commissioned", "ship_id": ship_id, "version": pack["version"], "digest": digest}),
+            json.dumps(
+                {
+                    "event": "ship_commissioned",
+                    "ship_id": ship_id,
+                    "version": pack["version"],
+                    "digest": digest,
+                    "compatibility_tags": compat_tags,
+                    "compatibility_tags_source": compat_sources,
+                    "compatibility_warnings": compat_warnings,
+                }
+            ),
         )
     finally:
         book.close()
@@ -1157,7 +1170,9 @@ def commission_ship(
         "vessel_class": ship["hull"]["vessel_class"],
         "harbor_dir": str(target),
         "pack_file": str(target / "pack.v1.json"),
-        "compatibility_tags": pack.get("compatibility_tags", []),
+        "compatibility_tags": compat_tags,
+        "compatibility_tags_source": compat_sources,
+        "compatibility_warnings": compat_warnings,
         "sea_trials": trials,
         "digest": digest,
     }
