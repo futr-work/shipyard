@@ -9,8 +9,23 @@ from typing import Any
 
 PROVIDERS = ("cloudflare", "hetzner", "aws", "gcp", "azure", "fly", "vercel", "local", "byob")
 RUNTIMES = ("workers", "container", "vm", "lambda", "cloud-run", "node", "python")
+RUNTIME_PROVIDERS: dict[str, frozenset[str]] = {
+    "workers": frozenset({"cloudflare"}),
+    "lambda": frozenset({"aws"}),
+    "cloud-run": frozenset({"gcp"}),
+}
+_BERTH_KEYS = frozenset({"provider", "runtime", "tags", "compatibility_tags"})
 TAG_RE = re.compile(r"^(provider|runtime):([a-z0-9]+(?:-[a-z0-9]+)*)$")
 VALID_TAGS = frozenset({f"provider:{value}" for value in PROVIDERS} | {f"runtime:{value}" for value in RUNTIMES})
+
+
+def _check_provider_runtime_pair(provider: str | None, runtime: str | None) -> None:
+    if provider is not None and runtime is not None and runtime in RUNTIME_PROVIDERS:
+        allowed = RUNTIME_PROVIDERS[runtime]
+        if provider not in allowed:
+            raise ValueError(
+                f"incompatible provider/runtime combination: runtime:{runtime} requires provider in {sorted(allowed)}, got provider:{provider}"
+            )
 
 _WRANGLER_FILES = frozenset({"wrangler.toml", "wrangler.json", "wrangler.jsonc"})
 _CONTAINER_FILES = frozenset({"dockerfile", "containerfile"})
@@ -27,6 +42,8 @@ def validate_tags(tags: Any) -> list[str]:
     categories = [tag.split(":", 1)[0] for tag in tags]
     if categories.count("provider") > 1 or categories.count("runtime") > 1:
         raise ValueError("compatibility_tags may contain at most one provider and one runtime tag")
+    by_cat = {tag.split(":", 1)[0]: tag.split(":", 1)[1] for tag in tags}
+    _check_provider_runtime_pair(by_cat.get("provider"), by_cat.get("runtime"))
     return sorted(tags)
 
 
@@ -69,11 +86,16 @@ def derive_tags(
         # unless disambiguated via explicit_tags.
 
     if declared is not None:
-        for tag in declared:
-            category = tag.split(":", 1)[0]
-            inferred[category] = tag
+        declared_cats = {tag.split(":", 1)[0] for tag in declared}
+        if declared_cats & set(inferred):
+            # Treat inferred markers as an atomic set: overriding any inferred category
+            # replaces the entire inferred set rather than producing a contradictory mix.
+            inferred = {tag.split(":", 1)[0]: tag for tag in declared}
+        else:
+            for tag in declared:
+                inferred[tag.split(":", 1)[0]] = tag
 
-    return sorted(inferred.values())
+    return validate_tags(sorted(inferred.values()))
 
 
 def load_ship_tags(target_dir: str | Path, explicit_tags: list[str] | None = None) -> list[str]:
@@ -111,15 +133,23 @@ def load_ship_tags(target_dir: str | Path, explicit_tags: list[str] | None = Non
 
     if declared is None:
         return base_tags
-    merged = {tag.split(":", 1)[0]: tag for tag in base_tags}
-    for tag in declared:
-        merged[tag.split(":", 1)[0]] = tag
-    return sorted(merged.values())
+    base_map = {tag.split(":", 1)[0]: tag for tag in base_tags}
+    declared_cats = {tag.split(":", 1)[0] for tag in declared}
+    if declared_cats & set(base_map):
+        merged = {tag.split(":", 1)[0]: tag for tag in declared}
+    else:
+        merged = dict(base_map)
+        for tag in declared:
+            merged[tag.split(":", 1)[0]] = tag
+    return validate_tags(sorted(merged.values()))
 
 
 def _descriptor_tags(descriptor: dict[str, Any]) -> tuple[str | None, str | None]:
     if not isinstance(descriptor, dict):
         raise ValueError("berth descriptor must be an object")
+    unknown_keys = sorted(set(descriptor) - _BERTH_KEYS)
+    if unknown_keys:
+        raise ValueError(f"berth descriptor contains unknown keys: {', '.join(unknown_keys)}")
     if descriptor.get("tags") is not None and descriptor.get("compatibility_tags") is not None:
         raise ValueError("berth descriptor must not specify both 'tags' and 'compatibility_tags'")
     has_tag_list = descriptor.get("tags") is not None or descriptor.get("compatibility_tags") is not None
@@ -148,6 +178,7 @@ def _descriptor_tags(descriptor: dict[str, Any]) -> tuple[str | None, str | None
             if f"{category}:{cleaned}" not in VALID_TAGS:
                 raise ValueError(f"berth {category} is not in the compatibility vocabulary: {value!r}")
             values[category] = cleaned
+    _check_provider_runtime_pair(values["provider"], values["runtime"])
     return values["provider"], values["runtime"]
 
 

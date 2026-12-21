@@ -61,6 +61,9 @@ class CompatibilityTests(unittest.TestCase):
             ["provider:aws", "provider:aws"],
             ["provider:aws", "provider:gcp"],
             ["runtime:container", "runtime:vm"],
+            ["provider:aws", "runtime:workers"],
+            ["provider:cloudflare", "runtime:lambda"],
+            ["provider:hetzner", "runtime:cloud-run"],
         ):
             with self.assertRaises(ValueError):
                 validate_tags(bad)
@@ -70,6 +73,9 @@ class CompatibilityTests(unittest.TestCase):
             root = Path(folder)
             (root / "wrangler.toml").write_text("name = 'worker'\n", encoding="utf-8")
             self.assertEqual(derive_tags({}, root), ["provider:cloudflare", "runtime:workers"])
+            # Overriding an inferred category discards the atomic inferred pair rather than mixing
+            self.assertEqual(derive_tags({}, root, explicit_tags=["runtime:container"]), ["runtime:container"])
+            self.assertEqual(derive_tags({}, root, explicit_tags=["provider:aws"]), ["provider:aws"])
 
             # Both markers present -> non-fatal [] unless disambiguated via explicit_tags
             (root / "Dockerfile").write_text("FROM python:3.12\n", encoding="utf-8")
@@ -108,6 +114,16 @@ class CompatibilityTests(unittest.TestCase):
             check_compatibility(
                 ["provider:aws", "runtime:lambda"],
                 {"tags": ["provider:aws"], "compatibility_tags": ["runtime:lambda"]},
+            )
+        with self.assertRaises(ValueError):
+            check_compatibility(
+                ["provider:hetzner", "runtime:container"],
+                {"provder": "hetzner", "runtime": "container"},
+            )
+        with self.assertRaises(ValueError):
+            check_compatibility(
+                ["provider:cloudflare", "runtime:workers"],
+                {"provider": "aws", "runtime": "workers"},
             )
         # Null tags treated as absent
         self.assertEqual(
@@ -171,10 +187,10 @@ class CompatibilityTests(unittest.TestCase):
         self.assertEqual(res["status"], "compatible")
         self.assertIsNone(res["connector"])
 
-        # Runtime match + provider mismatch -> needs-connector
-        res = check_compatibility(["provider:cloudflare", "runtime:workers"], {"provider": "aws", "runtime": "workers"})
+        # Runtime match + provider mismatch (portable runtime) -> needs-connector
+        res = check_compatibility(["provider:hetzner", "runtime:container"], {"provider": "aws", "runtime": "container"})
         self.assertEqual(res["status"], "needs-connector")
-        self.assertEqual(res["connector"], "universal:provider:cloudflare<->provider:aws")
+        self.assertEqual(res["connector"], "universal:provider:hetzner<->provider:aws")
 
         # Runtime mismatch -> incompatible (same or different provider)
         self.assertEqual(
@@ -192,8 +208,8 @@ class CompatibilityTests(unittest.TestCase):
             (["provider:hetzner"], {"provider": "hetzner", "runtime": "container"}),
             (["provider:hetzner", "runtime:container"], {"provider": "hetzner"}),
             ([], {"provider": "hetzner", "runtime": "container"}),
-            (["provider:cloudflare"], {"provider": "aws", "runtime": "workers"}),
-            (["provider:cloudflare", "runtime:workers"], {"provider": "aws"}),
+            (["provider:hetzner"], {"provider": "aws", "runtime": "container"}),
+            (["provider:hetzner", "runtime:container"], {"provider": "aws"}),
             (["runtime:container"], {"provider": "hetzner", "runtime": "container"}),
         ]
         for ship_tags, berth in partial_cases:
@@ -235,20 +251,27 @@ class CompatibilityTests(unittest.TestCase):
             (harbor / "Dockerfile").write_text("FROM alpine\n", encoding="utf-8")
             self.assertEqual(load_ship_tags(harbor), ["provider:cloudflare", "runtime:workers"])
 
-            # CLI with --berth-json against commissioned Harbor
+            # CLI with --berth-json against commissioned Harbor (portable container runtime)
+            pkg2 = root / "pkg2"
+            pkg2.mkdir()
+            (pkg2 / "ship.yaml").write_text(SAMPLE_SHIP_YAML, encoding="utf-8")
+            (pkg2 / "Dockerfile").write_text("FROM python:3.12\n", encoding="utf-8")
+            harbor2 = root / "harbor2"
+            commission_ship(pkg2, dest=harbor2, tags=["provider:hetzner"])
+
             buf = io.StringIO()
             with contextlib.redirect_stdout(buf):
                 rc = sy_main([
                     "compatibility",
-                    str(harbor),
+                    str(harbor2),
                     "--berth-json",
-                    json.dumps({"provider": "aws", "runtime": "workers"}),
+                    json.dumps({"provider": "aws", "runtime": "container"}),
                     "--json",
                 ])
             self.assertEqual(rc, 0)
             payload = json.loads(buf.getvalue())
             self.assertEqual(payload["status"], "needs-connector")
-            self.assertEqual(payload["connector"], "universal:provider:cloudflare<->provider:aws")
+            self.assertEqual(payload["connector"], "universal:provider:hetzner<->provider:aws")
 
             # CLI with --berth-file against source package
             berth_file = root / "berth.json"
