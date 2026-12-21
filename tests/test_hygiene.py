@@ -1,0 +1,42 @@
+import tempfile
+import unittest
+from pathlib import Path
+
+from conformance.check_hygiene import check_file
+
+
+class HygieneBoundaryTests(unittest.TestCase):
+    def _check_text(self, content: str, suffix: str = ".css") -> list[str]:
+        with tempfile.TemporaryDirectory() as tmp:
+            p = Path(tmp) / f"sample{suffix}"
+            p.write_text(content, encoding="utf-8")
+            return check_file(p)
+
+    def test_ignores_mid_word_css_and_identifier_substrings(self):
+        css = (
+            ".glass {\n"
+            "  -webkit-mask-composite: xor;\n"
+            "  mask-composite: exclude;\n"
+            "  /* task-description-long */\n"
+            "}\n"
+        )
+        self.assertEqual(self._check_text(css, ".css"), [])
+
+    def test_still_rejects_prefixed_tokens_after_delimiters(self):
+        # Construct test strings dynamically so this test file itself stays hygiene-clean.
+        samples = [
+            f"Authorization: Bearer {'sk'}-{'abcd1234efgh'}\n",
+            f"const k = \"{'sk_live'}_{'abcd1234efgh'}\";\n",
+            f"GH={'ghp'}_{'abcd1234efgh'}\n",
+            f"{'github_pat'}_{'abcd1234efgh'}\n",
+            f"({'AIza'}{'SyD123456789'})\n",
+            f"SLACK={'xoxb'}-{'1234567890ab'}\n",
+        ]
+        for sample in samples:
+            with self.subTest(sample=sample[:16]):
+                hits = self._check_text(sample, ".txt")
+                self.assertTrue(hits, f"expected hygiene violation for sample starting with {sample[:16]!r}")
+
+
+if __name__ == "__main__":
+    unittest.main()
