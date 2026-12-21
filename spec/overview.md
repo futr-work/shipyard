@@ -18,3 +18,23 @@ All contracts are Draft 2020-12 JSON Schemas. Implementations may use other
 representations internally, but interchange uses these durable shapes. Unknown
 input remains data until a gate and an independent verifier turn it into an
 authorized action.
+
+## Provider & Runtime Compatibility Tags
+
+`pack.v1` and `formula.v1` support an optional `compatibility_tags` array using a
+closed vocabulary of at most one `provider:<cloudflare|hetzner|aws|gcp|azure|fly|vercel|local|byob>`
+tag and at most one `runtime:<workers|container|vm|lambda|cloud-run|node|python>` tag.
+Both JSON Schemas enforce uniqueness and per-category cardinality via Draft 2020-12
+`uniqueItems` and `allOf` (`contains` + `minContains: 0` + `maxContains: 1`).
+
+`ship.v1` is owned exclusively by `futr-work/shipbroker` (currently `additionalProperties: false`);
+Shipyard never redefines `ship.v1`. Instead, `sy commission` derives tags from build markers
+(`wrangler.toml`/`wrangler.json`/`wrangler.jsonc` → `provider:cloudflare` + `runtime:workers`;
+`Dockerfile`/`Containerfile` → `runtime:container`; ambiguous combined markers fail closed unless
+disambiguated), accepts explicit `--tag` overrides, and omits `compatibility_tags` from `pack.v1.json`
+when empty to preserve byte-level determinism for existing Harbors.
+
+`sy compatibility` evaluates a symmetric four-state truth table (`compatible`, `needs-connector`,
+`incompatible`, `unknown`) so missing metadata never produces a false-negative `incompatible`
+verdict. When `needs-connector` is returned, `connector` carries a symbolic connector identifier
+(`universal:provider:<ship><->provider:<berth>`). See `examples/compatibility-tags.json`.

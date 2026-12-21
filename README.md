@@ -365,7 +365,8 @@ Run via `./bin/sy` (zero install) or `sy` (after `pip install -e .`):
 | `sy status [--limit N] [--config PATH] [--json]` | Emit current Yard status and latest `projection.v1` Bridge snapshot. |
 | `sy projection export\|radar\|wake\|course [--limit N] [--json]` | Export read-only Bridge projection, Radar, Wake, or Course documents. |
 | `sy radar scan --feed URI_OR_PATH --inventory FILE [--emit-orders-dir DIR] [--allow-remote] [--json]` | Match bounded JSON/Atom/RSS feeds against inventory; emit Tier 1–2 Orders or Tier 3 Drydock briefs. |
-| `sy commission PACKAGE [--dest DIR] [--force] [--json]` | Validate a Shipbroker `ship.v1` package (`ship.yaml`/`ship.yml`/`ship.json`), rerun Sea Trials, compile `pack.v1.json`, and record a Logbook receipt. |
+| `sy commission PACKAGE [--dest DIR] [--force] [--tag TAG ...] [--json]` | Validate a Shipbroker `ship.v1` package (`ship.yaml`/`ship.yml`/`ship.json`), rerun Sea Trials, compile `pack.v1.json`, and record a Logbook receipt. |
+| `sy compatibility TARGET (--berth-json JSON \| --berth-file FILE) [--tag TAG ...] [--json]` | Compare a commissioned Harbor (`pack.v1.json`) or Ship package's provider/runtime tags against a berth (`compatible`, `needs-connector`, `incompatible`, `unknown`). |
 | `sy launch HARBOR_DIR [--dry-run] [--execute --packet FILE [--config PATH] [--dock local\|pr\|merge] [--force --force-reason TEXT] [--keep-worktree]] [--json]` | Verify a commissioned Harbor (`ready` / `--dry-run`), or pass `--execute --packet FILE` to dispatch the Order through `sy sling` (defaults to `<HARBOR_DIR>/shipyard.toml` and `--dock local`). |
 | `sy berth join --harbor-url URL --berth-id ID --berth-name NAME --token TOKEN [--once]` | Attach a local VPS or workstation to Managed Harbor (`app.futr.work`) as a BYOB Berth with local-only secrets and multi-port Logbook sync. |
 | `sy logbook list [--scope S] [--kind K] [--limit N] [--json]` | List admitted Logbook entries (`fact`, `receipt`, `lesson`, `quarantine`). |
@@ -388,6 +389,13 @@ sy launch .harbor/my-ship --execute --packet order.toml          # dispatch the 
 ```
 
 Shipbroker never runs a Ship, and Shipyard never defines one; `pack.v1` is the contract between them.
+
+`pack.v1` and `formula.v1` support optional `compatibility_tags` (at most one `provider:*` and one
+`runtime:*` from the closed vocabulary in [`examples/compatibility-tags.json`](examples/compatibility-tags.json)).
+`sy commission` derives tags from build markers (`wrangler.toml` → Cloudflare Workers, `Dockerfile` →
+container; ambiguous combined markers fail closed unless overridden with `--tag`) and accepts explicit
+`--tag` overrides without altering `futr-work/shipbroker`'s closed `ship.v1` schema. `sy compatibility`
+evaluates a symmetric four-state truth table (`compatible`, `needs-connector`, `incompatible`, `unknown`).
 
 ---
 

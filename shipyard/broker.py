@@ -16,6 +16,7 @@ from pathlib import Path
 from typing import Any
 
 from .adapters import scrubbed_env
+from .compatibility import derive_tags
 from .config import render_default_config
 from .logbook import Logbook
 
@@ -1012,7 +1013,11 @@ def _validate_ship_id(raw_id: Any) -> str:
     return raw_id
 
 
-def compile_ship_to_pack(ship: dict[str, Any]) -> dict[str, Any]:
+def compile_ship_to_pack(
+    ship: dict[str, Any],
+    package_dir: str | Path | None = None,
+    tags: list[str] | None = None,
+) -> dict[str, Any]:
     if ship.get("schema") != SHIP_SCHEMA_ID:
         raise ValueError(f"unsupported ship schema: {ship.get('schema')}")
     missing = [k for k in REQUIRED_SECTIONS if not isinstance(ship.get(k), dict)]
@@ -1044,7 +1049,8 @@ def compile_ship_to_pack(ship: dict[str, Any]) -> dict[str, Any]:
         accounts.append({"slot": slot["name"], "scope": scope})
     if "offline_workload" in ship:
         validate_offline_workload(ship["offline_workload"])
-    return {
+    compatibility_tags = derive_tags(ship, package_dir, explicit_tags=tags)
+    pack: dict[str, Any] = {
         "id": ship_id,
         "version": hull["version"],
         "node_kind": hull["node_kind"],
@@ -1066,6 +1072,9 @@ def compile_ship_to_pack(ship: dict[str, Any]) -> dict[str, Any]:
             "logbook": ship["logbook"],
         },
     }
+    if compatibility_tags:
+        pack["compatibility_tags"] = compatibility_tags
+    return pack
 
 
 def run_sea_trials(ship: dict[str, Any], work_dir: Path) -> list[dict[str, Any]]:
@@ -1090,10 +1099,15 @@ def run_sea_trials(ship: dict[str, Any], work_dir: Path) -> list[dict[str, Any]]
     return results
 
 
-def commission_ship(package_dir: str | Path, dest: str | Path | None = None, force: bool = False) -> dict[str, Any]:
+def commission_ship(
+    package_dir: str | Path,
+    dest: str | Path | None = None,
+    force: bool = False,
+    tags: list[str] | None = None,
+) -> dict[str, Any]:
     src = Path(package_dir).resolve()
     ship, manifest_path = load_ship_manifest(src)
-    pack = compile_ship_to_pack(ship)
+    pack = compile_ship_to_pack(ship, src, tags=tags)
     for forbidden_name in ("shipyard.toml", "harbor-binding.json", ".shipyard"):
         candidate = src / forbidden_name
         if candidate.exists() or candidate.is_symlink():
@@ -1143,6 +1157,7 @@ def commission_ship(package_dir: str | Path, dest: str | Path | None = None, for
         "vessel_class": ship["hull"]["vessel_class"],
         "harbor_dir": str(target),
         "pack_file": str(target / "pack.v1.json"),
+        "compatibility_tags": pack.get("compatibility_tags", []),
         "sea_trials": trials,
         "digest": digest,
     }

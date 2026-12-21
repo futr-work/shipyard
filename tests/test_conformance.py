@@ -70,6 +70,25 @@ class ConformanceTests(unittest.TestCase):
         self.assertEqual(rc.main(["--strict"]), 0)
         self.assertTrue(rc._validate_formula_toml(ROOT / "examples" / "formulas" / "feature-pr.toml") == [])
 
+    def test_compatibility_tags_schema_conformance(self):
+        for kind in ("formula", "pack"):
+            doc = self.example(kind)
+            doc["compatibility_tags"] = ["provider:hetzner", "runtime:container"]
+            self.assertEqual(rc.validate_document(kind, doc), [])
+            doc["compatibility_tags"] = []
+            self.assertEqual(rc.validate_document(kind, doc), [])
+            doc["compatibility_tags"] = ["provider:not-a-provider"]
+            self.assertTrue(rc.validate_document(kind, doc))
+            doc["compatibility_tags"] = ["provider:aws", "provider:gcp"]
+            self.assertTrue(rc.validate_document(kind, doc))
+            doc["compatibility_tags"] = ["runtime:container", "runtime:vm"]
+            self.assertTrue(rc.validate_document(kind, doc))
+            doc["compatibility_tags"] = ["provider:aws", "provider:aws"]
+            self.assertTrue(rc.validate_document(kind, doc))
+        # JSON Schema uniqueItems numeric equality: 1 == 1.0, True != 1
+        self.assertTrue(rc._schema_errors([1, 1.0], {"type": "array", "uniqueItems": True}))
+        self.assertEqual(rc._schema_errors([True, 1], {"type": "array", "uniqueItems": True}), [])
+
     def test_hygiene_fail_closed_and_extra_literals(self):
         with tempfile.TemporaryDirectory() as folder:
             base = Path(folder)

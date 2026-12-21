@@ -98,7 +98,18 @@ def parser() -> argparse.ArgumentParser:
     commission.add_argument("package", help="Path to Shipbroker package directory containing ship.yaml or ship.json.")
     commission.add_argument("--dest", default=None, help="Destination Harbor directory (default: .harbor/<ship_id>).")
     commission.add_argument("--force", action="store_true", help="Overwrite an existing Harbor directory.")
+    commission.add_argument("--tag", action="append", default=None, help="Explicit compatibility tag (repeatable, e.g. --tag provider:hetzner --tag runtime:container).")
     commission.add_argument("--json", action="store_true", help="Emit structured JSON output.")
+    compat = sub.add_parser(
+        "compatibility",
+        help="Check a Ship package or commissioned Harbor directory against a berth descriptor.",
+    )
+    compat.add_argument("target", help="Path to a commissioned Harbor directory (with pack.v1.json) or Ship package directory.")
+    berth_group = compat.add_mutually_exclusive_group(required=True)
+    berth_group.add_argument("--berth-json", default=None, help="Inline JSON berth descriptor (e.g. '{\"provider\":\"hetzner\",\"runtime\":\"container\"}').")
+    berth_group.add_argument("--berth-file", default=None, help="Path to a JSON file containing a berth descriptor.")
+    compat.add_argument("--tag", action="append", default=None, help="Override Ship compatibility tags (repeatable).")
+    compat.add_argument("--json", action="store_true", help="Emit structured JSON output.")
     launch = sub.add_parser(
         "launch",
         help="Verify a commissioned Harbor (default ready/dry-run) or execute an Order via sy sling (--execute).",
@@ -219,7 +230,26 @@ def main(argv: list[str] | None = None) -> int:
             return 0
         if args.command == "commission":
             from .broker import commission_ship
-            result = commission_ship(args.package, args.dest, args.force)
+            result = commission_ship(args.package, args.dest, args.force, tags=args.tag)
+            output(result, args.json)
+            return 0
+        if args.command == "compatibility":
+            from .compatibility import check_compatibility, load_ship_tags
+            if args.berth_file is not None:
+                berth_path = Path(args.berth_file)
+                try:
+                    raw_berth = berth_path.read_text(encoding="utf-8")
+                except OSError as exc:
+                    raise ValueError(f"unable to read berth file {berth_path}: {exc}") from exc
+            else:
+                raw_berth = args.berth_json
+            try:
+                berth = json.loads(raw_berth)
+            except json.JSONDecodeError as exc:
+                raise ValueError(f"invalid berth JSON: {exc}") from exc
+            ship_tags = load_ship_tags(args.target, explicit_tags=args.tag)
+            report = check_compatibility(ship_tags, berth)
+            result = {"ok": True, "ship_tags": ship_tags, **report}
             output(result, args.json)
             return 0
         if args.command == "launch":
