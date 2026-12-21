@@ -47,6 +47,21 @@ def validate_tags(tags: Any) -> list[str]:
     return sorted(tags)
 
 
+def _merge_tags(base_tags: list[str], declared: list[str] | None) -> list[str]:
+    if declared is None:
+        return validate_tags(base_tags)
+    base_map = {tag.split(":", 1)[0]: tag for tag in base_tags}
+    declared_map = {tag.split(":", 1)[0]: tag for tag in declared}
+    merged = {**base_map, **declared_map}
+    provider_val = merged["provider"].split(":", 1)[1] if "provider" in merged else None
+    runtime_val = merged["runtime"].split(":", 1)[1] if "runtime" in merged else None
+    try:
+        _check_provider_runtime_pair(provider_val, runtime_val)
+    except ValueError:
+        merged = dict(declared_map)
+    return validate_tags(sorted(merged.values()))
+
+
 def derive_tags(
     ship: dict[str, Any],
     package_dir: str | Path | None = None,
@@ -85,17 +100,7 @@ def derive_tags(
         # If both markers exist, leave inferred empty (non-fatal) so callers see `unknown`
         # unless disambiguated via explicit_tags.
 
-    if declared is not None:
-        declared_cats = {tag.split(":", 1)[0] for tag in declared}
-        if declared_cats & set(inferred):
-            # Treat inferred markers as an atomic set: overriding any inferred category
-            # replaces the entire inferred set rather than producing a contradictory mix.
-            inferred = {tag.split(":", 1)[0]: tag for tag in declared}
-        else:
-            for tag in declared:
-                inferred[tag.split(":", 1)[0]] = tag
-
-    return validate_tags(sorted(inferred.values()))
+    return _merge_tags(sorted(inferred.values()), declared)
 
 
 def load_ship_tags(target_dir: str | Path, explicit_tags: list[str] | None = None) -> list[str]:
@@ -131,17 +136,7 @@ def load_ship_tags(target_dir: str | Path, explicit_tags: list[str] | None = Non
         ship, _ = load_ship_manifest(root)
         base_tags = derive_tags(ship, root)
 
-    if declared is None:
-        return base_tags
-    base_map = {tag.split(":", 1)[0]: tag for tag in base_tags}
-    declared_cats = {tag.split(":", 1)[0] for tag in declared}
-    if declared_cats & set(base_map):
-        merged = {tag.split(":", 1)[0]: tag for tag in declared}
-    else:
-        merged = dict(base_map)
-        for tag in declared:
-            merged[tag.split(":", 1)[0]] = tag
-    return validate_tags(sorted(merged.values()))
+    return _merge_tags(base_tags, declared)
 
 
 def _descriptor_tags(descriptor: dict[str, Any]) -> tuple[str | None, str | None]:

@@ -13,9 +13,9 @@
       "allOf": [
         {"contains": {"type": "string", "pattern": "^provider:.*$"}, "minContains": 0, "maxContains": 1},
         {"contains": {"type": "string", "pattern": "^runtime:.*$"}, "minContains": 0, "maxContains": 1},
-        {"if": {"contains": {"const": "runtime:workers"}}, "then": {"not": {"contains": {"type": "string", "pattern": "^provider:(?!cloudflare$).*$"}}}},
-        {"if": {"contains": {"const": "runtime:lambda"}}, "then": {"not": {"contains": {"type": "string", "pattern": "^provider:(?!aws$).*$"}}}},
-        {"if": {"contains": {"const": "runtime:cloud-run"}}, "then": {"not": {"contains": {"type": "string", "pattern": "^provider:(?!gcp$).*$"}}}}
+        {"if": {"contains": {"const": "runtime:workers"}}, "then": {"not": {"contains": {"enum": ["provider:hetzner", "provider:aws", "provider:gcp", "provider:azure", "provider:fly", "provider:vercel", "provider:local", "provider:byob"]}}}},
+        {"if": {"contains": {"const": "runtime:lambda"}}, "then": {"not": {"contains": {"enum": ["provider:cloudflare", "provider:hetzner", "provider:gcp", "provider:azure", "provider:fly", "provider:vercel", "provider:local", "provider:byob"]}}}},
+        {"if": {"contains": {"const": "runtime:cloud-run"}}, "then": {"not": {"contains": {"enum": ["provider:cloudflare", "provider:hetzner", "provider:aws", "provider:azure", "provider:fly", "provider:vercel", "provider:local", "provider:byob"]}}}}
       ]
     },
     "steps": {"type": "array", "minItems": 1, "items": {"type": "object", "required": ["id", "role", "depends_on", "gate"], "properties": {

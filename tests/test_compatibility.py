@@ -73,9 +73,18 @@ class CompatibilityTests(unittest.TestCase):
             root = Path(folder)
             (root / "wrangler.toml").write_text("name = 'worker'\n", encoding="utf-8")
             self.assertEqual(derive_tags({}, root), ["provider:cloudflare", "runtime:workers"])
-            # Overriding an inferred category discards the atomic inferred pair rather than mixing
-            self.assertEqual(derive_tags({}, root, explicit_tags=["runtime:container"]), ["runtime:container"])
+            # Confirming an inferred tag preserves the companion tag
+            self.assertEqual(
+                derive_tags({}, root, explicit_tags=["provider:cloudflare"]),
+                ["provider:cloudflare", "runtime:workers"],
+            )
+            # Overriding with a conflicting provider drops the incompatible inferred runtime
             self.assertEqual(derive_tags({}, root, explicit_tags=["provider:aws"]), ["provider:aws"])
+            # Portable runtime override merges cleanly
+            self.assertEqual(
+                derive_tags({}, root, explicit_tags=["runtime:container"]),
+                ["provider:cloudflare", "runtime:container"],
+            )
 
             # Both markers present -> non-fatal [] unless disambiguated via explicit_tags
             (root / "Dockerfile").write_text("FROM python:3.12\n", encoding="utf-8")
@@ -147,6 +156,15 @@ class CompatibilityTests(unittest.TestCase):
             self.assertEqual(res["compatibility_tags"], ["provider:hetzner", "runtime:container"])
             self.assertEqual(load_ship_tags(pkg, explicit_tags=["provider:hetzner"]), res["compatibility_tags"])
             self.assertEqual(load_ship_tags(harbor), res["compatibility_tags"])
+            # Harbor and source package produce identical tags when overriding provider with --tag
+            self.assertEqual(
+                load_ship_tags(harbor, explicit_tags=["provider:aws"]),
+                ["provider:aws", "runtime:container"],
+            )
+            self.assertEqual(
+                load_ship_tags(pkg, explicit_tags=["provider:aws"]),
+                ["provider:aws", "runtime:container"],
+            )
 
     def test_vocabulary_matches_schemas_and_examples(self):
         data = json.loads((ROOT / "examples" / "compatibility-tags.json").read_text(encoding="utf-8"))
