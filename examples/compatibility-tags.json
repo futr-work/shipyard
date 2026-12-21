@@ -1,0 +1,35 @@
+{
+  "vocabulary": {
+    "providers": [
+      "provider:cloudflare",
+      "provider:hetzner",
+      "provider:aws",
+      "provider:gcp",
+      "provider:azure",
+      "provider:fly",
+      "provider:vercel",
+      "provider:local",
+      "provider:byob"
+    ],
+    "runtimes": [
+      "runtime:workers",
+      "runtime:container",
+      "runtime:vm",
+      "runtime:lambda",
+      "runtime:cloud-run",
+      "runtime:node",
+      "runtime:python"
+    ]
+  },
+  "provider_examples": [
+    {"provider": "cloudflare", "compatibility_tags": ["provider:cloudflare", "runtime:workers"], "berth": {"provider": "cloudflare", "runtime": "workers"}, "expected_status": "compatible"},
+    {"provider": "hetzner", "compatibility_tags": ["provider:hetzner", "runtime:container"], "berth": {"provider": "hetzner", "runtime": "container"}, "expected_status": "compatible"},
+    {"provider": "aws", "compatibility_tags": ["provider:aws", "runtime:lambda"], "berth": {"provider": "aws", "runtime": "lambda"}, "expected_status": "compatible"},
+    {"provider": "gcp", "compatibility_tags": ["provider:gcp", "runtime:cloud-run"], "berth": {"provider": "gcp", "runtime": "cloud-run"}, "expected_status": "compatible"},
+    {"provider": "azure", "compatibility_tags": ["provider:azure", "runtime:container"], "berth": {"provider": "hetzner", "runtime": "container"}, "expected_status": "needs-connector"},
+    {"provider": "fly", "compatibility_tags": ["provider:fly", "runtime:vm"], "berth": {"provider": "fly", "runtime": "vm"}, "expected_status": "compatible"},
+    {"provider": "vercel", "compatibility_tags": ["provider:vercel", "runtime:node"], "berth": {"provider": "vercel", "runtime": "node"}, "expected_status": "compatible"},
+    {"provider": "local", "compatibility_tags": ["provider:local", "runtime:python"], "berth": {"provider": "local", "runtime": "python"}, "expected_status": "compatible"},
+    {"provider": "byob", "compatibility_tags": ["provider:byob", "runtime:container"], "berth": {"provider": "byob", "runtime": "container"}, "expected_status": "compatible"}
+  ]
+}

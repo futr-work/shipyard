@@ -73,8 +73,40 @@ def _schema_errors(value, spec, where="document"):
     if not isinstance(value, bool) and _is_num(value) and "maximum" in spec and value > spec["maximum"]: errors.append(f"{where}: above maximum")
     if isinstance(value, list):
         if len(value) < spec.get("minItems", 0): errors.append(f"{where}: too few items")
+        if spec.get("uniqueItems"):
+            def _norm(v):
+                if isinstance(v, bool): return ("bool", v)
+                if isinstance(v, int): return ("num", v)
+                if isinstance(v, float): return ("num", int(v)) if v.is_integer() else ("num", v)
+                if isinstance(v, list): return ("list", tuple(_norm(x) for x in v))
+                if isinstance(v, dict): return ("dict", tuple(sorted((k, _norm(val)) for k, val in v.items())))
+                return (type(v).__name__, v)
+            seen = set()
+            for item in value:
+                key = _norm(item)
+                if key in seen:
+                    errors.append(f"{where}: duplicate items")
+                    break
+                seen.add(key)
         if "items" in spec:
             for index, item in enumerate(value): errors.extend(_schema_errors(item, spec["items"], f"{where}[{index}]"))
+        if "contains" in spec:
+            matches = sum(1 for item in value if not _schema_errors(item, spec["contains"], where))
+            min_contains = spec.get("minContains", 1)
+            if matches < min_contains: errors.append(f"{where}: too few matching items for contains")
+            if "maxContains" in spec and matches > spec["maxContains"]: errors.append(f"{where}: too many matching items for contains")
+    if "allOf" in spec:
+        for index, sub in enumerate(spec["allOf"]):
+            errors.extend(_schema_errors(value, sub, f"{where}.allOf[{index}]"))
+    if "not" in spec:
+        if not _schema_errors(value, spec["not"], where):
+            errors.append(f"{where}: matched disallowed schema")
+    if "if" in spec:
+        if not _schema_errors(value, spec["if"], where):
+            if "then" in spec:
+                errors.extend(_schema_errors(value, spec["then"], f"{where}.then"))
+        elif "else" in spec:
+            errors.extend(_schema_errors(value, spec["else"], f"{where}.else"))
     if isinstance(value, dict):
         for key in spec.get("required", []):
             if key not in value: errors.append(f"{where}: missing {key}")

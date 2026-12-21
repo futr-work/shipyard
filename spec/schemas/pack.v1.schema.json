@@ -8,6 +8,18 @@
     "id": {"type": "string", "minLength": 1}, "version": {"type": "string", "minLength": 1},
     "node_kind": {"enum": ["meta_shipyard", "domain_shipyard", "ship"]},
     "required_capabilities": {"type": "array", "items": {"type": "string"}},
+    "compatibility_tags": {
+      "type": "array",
+      "uniqueItems": true,
+      "items": {"type": "string", "pattern": "^(provider:(cloudflare|hetzner|aws|gcp|azure|fly|vercel|local|byob)|runtime:(workers|container|vm|lambda|cloud-run|node|python))$"},
+      "allOf": [
+        {"contains": {"type": "string", "pattern": "^provider:.*$"}, "minContains": 0, "maxContains": 1},
+        {"contains": {"type": "string", "pattern": "^runtime:.*$"}, "minContains": 0, "maxContains": 1},
+        {"if": {"contains": {"const": "runtime:workers"}}, "then": {"not": {"contains": {"enum": ["provider:hetzner", "provider:aws", "provider:gcp", "provider:azure", "provider:fly", "provider:vercel", "provider:local", "provider:byob"]}}}},
+        {"if": {"contains": {"const": "runtime:lambda"}}, "then": {"not": {"contains": {"enum": ["provider:cloudflare", "provider:hetzner", "provider:gcp", "provider:azure", "provider:fly", "provider:vercel", "provider:local", "provider:byob"]}}}},
+        {"if": {"contains": {"const": "runtime:cloud-run"}}, "then": {"not": {"contains": {"enum": ["provider:cloudflare", "provider:hetzner", "provider:aws", "provider:azure", "provider:fly", "provider:vercel", "provider:local", "provider:byob"]}}}}
+      ]
+    },
     "domain_assets": {"type": "object", "required": ["brand_kits", "styles", "templates", "accounts"], "properties": {
       "brand_kits": {"type": "array", "items": {"type": "object"}}, "styles": {"type": "array", "items": {"type": "object"}},
       "templates": {"type": "array", "items": {"type": "object"}}, "accounts": {"type": "array", "items": {"type": "object"}}

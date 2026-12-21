@@ -96,9 +96,37 @@ class ShipbrokerBridgeTests(unittest.TestCase):
             self.assertEqual(pack["id"], "sample-tugboat")
             self.assertEqual(pack["node_kind"], "ship")
             self.assertEqual(pack["runtime_profile"]["vessel_class"], "tugboat")
+            self.assertNotIn("compatibility_tags", pack)
+            self.assertEqual(run_conformance.validate_document("pack", pack), [])
 
             rc_launch = sy_main(["launch", str(harbor), "--dry-run", "--json"])
             self.assertEqual(rc_launch, 0)
+
+    def test_commission_with_inferred_and_explicit_compatibility_tags(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            pkg = Path(tmp) / "pkg"
+            (pkg / "charts").mkdir(parents=True)
+            (pkg / "charts" / "sop.md").write_text("# SOP\n", encoding="utf-8")
+            (pkg / "ship.yaml").write_text(SAMPLE_SHIP_YAML, encoding="utf-8")
+            (pkg / "Dockerfile").write_text("FROM python:3.12\n", encoding="utf-8")
+
+            harbor = Path(tmp) / "harbor"
+            res = broker.commission_ship(pkg, dest=harbor, tags=["provider:hetzner"])
+            self.assertEqual(res["compatibility_tags"], ["provider:hetzner", "runtime:container"])
+            pack = json.loads((harbor / "pack.v1.json").read_text(encoding="utf-8"))
+            self.assertEqual(pack["compatibility_tags"], ["provider:hetzner", "runtime:container"])
+            self.assertEqual(run_conformance.validate_document("pack", pack), [])
+            self.assertEqual(sy_main(["launch", str(harbor), "--dry-run", "--json"]), 0)
+
+            # Regression: package with BOTH wrangler.toml and Dockerfile commissions non-fatally with no --tag
+            (pkg / "wrangler.toml").write_text("name = 'dev-worker'\n", encoding="utf-8")
+            harbor2 = Path(tmp) / "harbor2"
+            res2 = broker.commission_ship(pkg, dest=harbor2)
+            self.assertEqual(res2["compatibility_tags"], [])
+            pack2 = json.loads((harbor2 / "pack.v1.json").read_text(encoding="utf-8"))
+            self.assertNotIn("compatibility_tags", pack2)
+            self.assertEqual(run_conformance.validate_document("pack", pack2), [])
+            self.assertEqual(sy_main(["launch", str(harbor2), "--dry-run", "--json"]), 0)
 
 
 class OfflineWorkloadTests(unittest.TestCase):

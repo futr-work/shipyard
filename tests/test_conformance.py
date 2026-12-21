@@ -70,6 +70,49 @@ class ConformanceTests(unittest.TestCase):
         self.assertEqual(rc.main(["--strict"]), 0)
         self.assertTrue(rc._validate_formula_toml(ROOT / "examples" / "formulas" / "feature-pr.toml") == [])
 
+    def test_compatibility_tags_schema_conformance(self):
+        for kind in ("formula", "pack"):
+            doc = self.example(kind)
+            doc["compatibility_tags"] = ["provider:hetzner", "runtime:container"]
+            self.assertEqual(rc.validate_document(kind, doc), [])
+            doc["compatibility_tags"] = []
+            self.assertEqual(rc.validate_document(kind, doc), [])
+            doc["compatibility_tags"] = ["provider:not-a-provider"]
+            self.assertTrue(rc.validate_document(kind, doc))
+            doc["compatibility_tags"] = ["provider:aws", "provider:gcp"]
+            self.assertTrue(rc.validate_document(kind, doc))
+            doc["compatibility_tags"] = ["runtime:container", "runtime:vm"]
+            self.assertTrue(rc.validate_document(kind, doc))
+            doc["compatibility_tags"] = ["provider:aws", "provider:aws"]
+            self.assertTrue(rc.validate_document(kind, doc))
+            # Provider-bound runtime constraints enforced by schema
+            for valid_pair in (
+                ["provider:cloudflare", "runtime:workers"],
+                ["provider:aws", "runtime:lambda"],
+                ["provider:gcp", "runtime:cloud-run"],
+                ["runtime:workers"],
+            ):
+                doc["compatibility_tags"] = valid_pair
+                self.assertEqual(rc.validate_document(kind, doc), [], msg=f"{kind} rejected valid {valid_pair}")
+            for invalid_pair in (
+                ["provider:aws", "runtime:workers"],
+                ["provider:cloudflare", "runtime:lambda"],
+                ["provider:hetzner", "runtime:cloud-run"],
+            ):
+                doc["compatibility_tags"] = invalid_pair
+                self.assertTrue(rc.validate_document(kind, doc), msg=f"{kind} accepted invalid {invalid_pair}")
+        # JSON Schema uniqueItems numeric equality: 1 == 1.0, True != 1
+        self.assertTrue(rc._schema_errors([1, 1.0], {"type": "array", "uniqueItems": True}))
+        self.assertEqual(rc._schema_errors([True, 1], {"type": "array", "uniqueItems": True}), [])
+        # Direct unit tests for contains (empty array), if/then/else, not, and allOf
+        self.assertTrue(rc._schema_errors([], {"type": "array", "contains": {"const": "a"}}))
+        self.assertEqual(rc._schema_errors([], {"type": "array", "contains": {"const": "a"}, "minContains": 0}), [])
+        self.assertEqual(rc._schema_errors("x", {"if": {"const": "x"}}), [])
+        self.assertTrue(rc._schema_errors("y", {"if": {"const": "x"}, "else": {"const": "z"}}))
+        self.assertEqual(rc._schema_errors("z", {"if": {"const": "x"}, "else": {"const": "z"}}), [])
+        self.assertTrue(rc._schema_errors("a", {"not": {"const": "a"}}))
+        self.assertEqual(rc._schema_errors("b", {"not": {"const": "a"}}), [])
+
     def test_hygiene_fail_closed_and_extra_literals(self):
         with tempfile.TemporaryDirectory() as folder:
             base = Path(folder)
