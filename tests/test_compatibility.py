@@ -246,6 +246,16 @@ class CompatibilityTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 load_ship_tags(pkg)
 
+            # Commissioned harbor missing pack.v1.json fails closed (never falls back to ship.yaml)
+            broken_harbor = root / "broken_harbor"
+            broken_harbor.mkdir()
+            (broken_harbor / "shipyard.toml").write_text("", encoding="utf-8")
+            (broken_harbor / "ship.yaml").write_text(SAMPLE_SHIP_YAML, encoding="utf-8")
+            with self.assertRaises(ValueError):
+                load_ship_tags(broken_harbor)
+            with self.assertRaises(ValueError):
+                load_ship_tags(broken_harbor, explicit_tags=[])
+
             # Symlinked pack.v1.json is rejected even in a harbor directory
             harbor = root / "harbor"
             harbor.mkdir()
@@ -427,8 +437,8 @@ class CompatibilityTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 check_compatibility(["provider:hetzner", "runtime:container"], {"tags": ["provider:Hetzner", "runtime:container"]})
 
-            # CLI rejects malformed JSON and duplicate JSON keys cleanly
-            for bad_json in ("{bad", '{"provider":"aws","provider":"hetzner"}'):
+            # CLI rejects malformed JSON, duplicate keys, and overflowing non-finite floats (1e999) cleanly
+            for bad_json in ("{bad", '{"provider":"aws","provider":"hetzner"}', '{"provider": 1e999}'):
                 buf = io.StringIO()
                 with contextlib.redirect_stdout(buf):
                     rc = sy_main(["compatibility", str(pkg), "--berth-json", bad_json, "--json"])

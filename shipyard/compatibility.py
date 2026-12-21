@@ -3,7 +3,10 @@
 from __future__ import annotations
 
 import json
+import math
+import os
 import re
+import stat
 from pathlib import Path
 from typing import Any
 
@@ -47,15 +50,48 @@ def _reject_nonfinite(constant: str) -> Any:
     raise ValueError(f"non-finite JSON constant not allowed: {constant}")
 
 
+def _parse_finite_float(raw: str) -> float:
+    val = float(raw)
+    if not math.isfinite(val):
+        raise ValueError(f"non-finite JSON number not allowed: {raw}")
+    return val
+
+
+def read_bounded_regular_file(path: Path, label: str, max_bytes: int = MAX_JSON_BYTES) -> str:
+    """Read a regular non-symlink file with a hard byte bound (no unbounded read_bytes)."""
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+    try:
+        fd = os.open(str(path), flags)
+    except OSError as exc:
+        raise ValueError(f"unable to open {label} {path}: {exc}") from exc
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            raise ValueError(f"{label} must be a regular file: {path}")
+        with os.fdopen(fd, "rb") as handle:
+            fd = -1
+            data = handle.read(max_bytes + 1)
+    finally:
+        if fd >= 0:
+            os.close(fd)
+    if len(data) > max_bytes:
+        raise ValueError(f"{label} exceeds maximum size ({max_bytes} bytes): {path}")
+    try:
+        return data.decode("utf-8")
+    except UnicodeDecodeError as exc:
+        raise ValueError(f"{label} is not valid UTF-8: {exc}") from exc
+
+
 def strict_json_loads(raw: str, label: str = "JSON") -> Any:
-    """Parse JSON strictly, rejecting duplicate object keys and non-finite constants."""
+    """Parse JSON strictly, rejecting duplicate object keys, non-finite numbers, and excessive nesting."""
     try:
         return json.loads(
             raw,
             object_pairs_hook=_reject_duplicate_keys,
             parse_constant=_reject_nonfinite,
+            parse_float=_parse_finite_float,
         )
-    except (json.JSONDecodeError, ValueError) as exc:
+    except (json.JSONDecodeError, ValueError, RecursionError) as exc:
         raise ValueError(f"invalid {label}: {exc}") from exc
 
 
@@ -70,15 +106,8 @@ def _load_sidecar_tags(root: Path) -> list[str] | None:
         raise ValueError(f"refusing symlinked {SIDECAR_TAGS_FILE} in {root}")
     if not sidecar.exists():
         return None
-    if not sidecar.is_file():
-        raise ValueError(f"{SIDECAR_TAGS_FILE} must be a regular file in {root}")
-    try:
-        raw_bytes = sidecar.read_bytes()
-    except OSError as exc:
-        raise ValueError(f"invalid {SIDECAR_TAGS_FILE} in {root}: {exc}") from exc
-    if len(raw_bytes) > MAX_JSON_BYTES:
-        raise ValueError(f"{SIDECAR_TAGS_FILE} exceeds maximum size ({MAX_JSON_BYTES} bytes)")
-    raw = strict_json_loads(raw_bytes.decode("utf-8"), f"{SIDECAR_TAGS_FILE} in {root}")
+    text = read_bounded_regular_file(sidecar, f"{SIDECAR_TAGS_FILE} in {root}")
+    raw = strict_json_loads(text, f"{SIDECAR_TAGS_FILE} in {root}")
     if isinstance(raw, dict):
         if set(raw) != {"compatibility_tags"}:
             raise ValueError(f"{SIDECAR_TAGS_FILE} object must contain only 'compatibility_tags'")
@@ -238,8 +267,6 @@ def load_ship_tags(target_dir: str | Path, explicit_tags: list[str] | None = Non
 
     if explicit_tags is not None:
         declared = validate_tags(explicit_tags)
-        if not declared:
-            return []
     else:
         declared = None
 
@@ -253,18 +280,19 @@ def load_ship_tags(target_dir: str | Path, explicit_tags: list[str] | None = Non
         (shipyard_toml.is_file() and not shipyard_toml.is_symlink())
         or (shipyard_dir.is_dir() and not shipyard_dir.is_symlink())
     )
+    if has_harbor_marker and not pack_path.is_file():
+        raise ValueError(
+            f"commissioned harbor directory {root} is missing a regular pack.v1.json"
+        )
     if pack_path.is_file():
         if has_ship_manifest and not has_harbor_marker:
             raise ValueError(
                 f"ambiguous target directory {root}: contains both a ship manifest and stray pack.v1.json without shipyard.toml"
             )
-        try:
-            raw_bytes = pack_path.read_bytes()
-        except OSError as exc:
-            raise ValueError(f"invalid pack.v1.json in {root}: {exc}") from exc
-        if len(raw_bytes) > MAX_JSON_BYTES:
-            raise ValueError(f"pack.v1.json exceeds maximum size ({MAX_JSON_BYTES} bytes)")
-        pack = strict_json_loads(raw_bytes.decode("utf-8"), f"pack.v1.json in {root}")
+        if declared is not None and not declared:
+            return []
+        text = read_bounded_regular_file(pack_path, f"pack.v1.json in {root}")
+        pack = strict_json_loads(text, f"pack.v1.json in {root}")
         if not isinstance(pack, dict):
             raise ValueError(f"pack.v1.json must be an object: {pack_path}")
         raw = pack.get("compatibility_tags")
@@ -280,6 +308,8 @@ def load_ship_tags(target_dir: str | Path, explicit_tags: list[str] | None = Non
     from .broker import load_ship_manifest
 
     ship, _ = load_ship_manifest(root)
+    if declared is not None and not declared:
+        return []
     return derive_tags(ship, root, explicit_tags=declared)
 
 
