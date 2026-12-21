@@ -22,7 +22,11 @@ class HygieneBoundaryTests(unittest.TestCase):
         )
         self.assertEqual(self._check_text(css, ".css"), [])
 
-    def test_still_rejects_prefixed_tokens_after_delimiters(self):
+    def test_css_files_are_still_scanned_for_delimited_sk_tokens(self):
+        css = f"/* {'sk'}-{'abcd1234efgh'} */\n"
+        self.assertTrue(self._check_text(css, ".css"))
+
+    def test_still_rejects_prefixed_tokens_after_delimiters_and_escapes(self):
         # Construct test strings dynamically so this test file itself stays hygiene-clean.
         samples = [
             f"Authorization: Bearer {'sk'}-{'abcd1234efgh'}\n",
@@ -31,6 +35,10 @@ class HygieneBoundaryTests(unittest.TestCase):
             f"{'github_pat'}_{'abcd1234efgh'}\n",
             f"({'AIza'}{'SyD123456789'})\n",
             f"SLACK={'xoxb'}-{'1234567890ab'}\n",
+            f"\"\\n{'ghp'}_{'abcd1234efgh'}\"\n",
+            f"?q=x%3D{'AIza'}{'SyD123456789'}\n",
+            f"TOKEN_{'xoxb'}-{'1234567890ab'}\n",
+            f"\\u0022{'sk_live'}_{'abcd1234efgh'}\n",
         ]
         for sample in samples:
             with self.subTest(sample=sample[:16]):
