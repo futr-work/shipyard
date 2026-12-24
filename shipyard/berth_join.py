@@ -1068,7 +1068,9 @@ def execute_job_locally(
         else:
             voyage = _load_local_voyage(workspace)
             # Sea trials test a Ship; they are not its job. Neither is a queue's placeholder command.
-            if voyage is None and (not execution_spec.get("command") or execution_spec.get("placeholder") is True):
+            queued = execution_spec.get("command")
+            has_command = isinstance(queued, list) and bool(queued) and execution_spec.get("placeholder") is not True
+            if voyage is None and not has_command:
                 raise BerthJoinError("this Ship has no job to run: its manifest declares no voyage; nothing was run")
             commands = _resolve_commands(ship, execution_spec, workspace)
             voyage_state["declared"] = voyage is not None

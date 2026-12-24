@@ -578,6 +578,9 @@ class BerthJoinTests(unittest.TestCase):
             ("placeholder with queue sea trials", {"command": touch, "placeholder": True, "sea_trials": [touch]}, "failed"),
             ("no command, only sea trials", {"sea_trials": [touch]}, "failed"),
             ("empty spec", {}, "failed"),
+            ("command is a string", {"command": "echo hello", "sea_trials": [touch]}, "failed"),
+            ("command is an object", {"command": {"run": "x"}, "sea_trials": [touch]}, "failed"),
+            ("real command, no flag", {"command": [sys.executable, "-c", "print('real')"]}, "accepted"),
             ("real command", {"command": [sys.executable, "-c", "print('real')"], "placeholder": False}, "accepted"),
         ]
         for i, (label, spec, expected) in enumerate(specs):
