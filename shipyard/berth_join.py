@@ -619,21 +619,42 @@ def _resolve_workspace(
     *,
     ship_dir: Path | None,
     state_dir: Path,
-    run_id: str,
-) -> tuple[Path, bool]:
-    if ship_dir is not None:
-        resolved = Path(ship_dir).resolve()
-        if not resolved.exists():
-            raise BerthJoinError(f"--ship-dir does not exist: {resolved}")
-        return resolved, False
+) -> Path:
+    """Find the Ship's local files. Never substitute an empty folder for them.
+
+    Error text reaches Harbor in the receipt, so it must not contain local paths.
+    """
     slug = str(ship.get("slug") or ship.get("id") or "").strip()
-    if slug:
-        candidate = state_dir / "ships" / slug
-        if candidate.is_dir():
-            return candidate.resolve(), False
-    ephemeral = (state_dir / "work" / run_id).resolve()
-    ephemeral.mkdir(parents=True, exist_ok=True)
-    return ephemeral, True
+    if ship_dir is not None:
+        candidate, where = Path(ship_dir), "the --ship-dir folder"
+    else:
+        # The slug comes from the queue: accept one plain folder name only.
+        safe = re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}", slug) is not None
+        candidate = state_dir / "ships" / slug if safe else None
+        where = f"ships/{slug if safe else '<slug>'} in the berth state directory"
+    if candidate is not None:
+        try:
+            workspace = candidate.resolve()
+            _, manifest_path = load_ship_manifest(workspace)
+        except (FileNotFoundError, NotADirectoryError):
+            pass
+        except (OSError, RuntimeError, ValueError) as exc:  # e.g. unreadable file, symlink loop
+            if isinstance(exc, ValueError) and not isinstance(exc.__cause__, OSError):
+                raise  # malformed manifest: the loader's message names the file, not its path
+            raise BerthJoinError(
+                f"ship files could not be read from {where} ({type(exc).__name__}); nothing was run"
+            ) from exc
+        else:
+            # A git-backed lane holds only committed files.
+            if _is_git_repo(workspace) and not _is_committed(workspace, manifest_path.name):
+                raise BerthJoinError(
+                    f"ship files not found: {manifest_path.name} in {where} is not committed to git; nothing was run"
+                )
+            return workspace
+    raise BerthJoinError(
+        f"ship files not found: no ship.yaml, ship.yml or ship.json in {where}; nothing was run. "
+        "Put the ship package there or start the berth with --ship-dir"
+    )
 
 
 def _offline_spec(
@@ -719,6 +740,12 @@ def _is_git_repo(path: Path) -> bool:
         return False
     proc = subprocess.run(["git", "rev-parse", "--is-inside-work-tree"], cwd=path, capture_output=True, text=True)
     return proc.returncode == 0 and proc.stdout.strip() == "true"
+
+
+def _is_committed(repo: Path, name: str) -> bool:
+    """True when HEAD holds ``name`` as a regular file (not a directory or symlink)."""
+    proc = subprocess.run(["git", "ls-tree", "HEAD", "--", name], cwd=repo, capture_output=True, text=True)
+    return proc.returncode == 0 and proc.stdout.startswith("100")
 
 
 def _git_current_branch(path: Path) -> str:
@@ -1026,11 +1053,11 @@ def execute_job_locally(
         summary = f"missing local secret slot: {', '.join(missing_required)}"
         return receipt_for("failed", 1, 0, summary), known_secrets
 
-    workspace, ephemeral = _resolve_workspace(ship, ship_dir=ship_dir, state_dir=state_dir, run_id=run_id)
     start = time.monotonic()
     try:
         if not ship_dir and execution_spec.get("requires_local_package"):
             raise ValueError("offline workload requires --ship-dir")
+        workspace = _resolve_workspace(ship, ship_dir=ship_dir, state_dir=state_dir)
         pinned = _offline_spec(workspace, ship, execution_spec, backend) if ship_dir else None
         voyage = None
         if pinned is not None:
@@ -1121,9 +1148,6 @@ def execute_job_locally(
         duration_ms = max(0, int((time.monotonic() - start) * 1000))
         voyage_state["outputs"] = {}
         return receipt_for("failed", 1, duration_ms, redact_text(str(exc), known_secrets)[:4000]), known_secrets
-    finally:
-        if ephemeral:
-            shutil.rmtree(workspace, ignore_errors=True)
 
     duration_ms = max(0, int((time.monotonic() - start) * 1000))
     outputs = voyage_state["outputs"]
@@ -1476,7 +1500,7 @@ def join_berth(
         raise BerthJoinError("--poll-interval must be non-negative")
 
     resolved_state = Path(state_dir or DEFAULT_STATE_DIR).resolve()
-    resolved_ship_dir = Path(ship_dir).resolve() if ship_dir else None
+    resolved_ship_dir = Path(ship_dir).absolute() if ship_dir else None
     resolved_secrets = Path(secrets_file).resolve() if secrets_file else None
     if resolved_secrets is not None and not resolved_secrets.is_file():
         raise BerthJoinError(f"secrets file not found: {resolved_secrets}")

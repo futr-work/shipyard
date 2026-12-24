@@ -127,8 +127,11 @@ bin/sy berth join \
   --harbor-url https://app.futr.work \
   --berth-id <BERTH_ID_FROM_HARBOR> \
   --berth-name my-berth-01 \
-  --token <ONE_TIME_BERTH_TOKEN>
+  --token <ONE_TIME_BERTH_TOKEN> \
+  --ship-dir /path/to/ship-package
 ```
+
+The berth needs the Ship's own files. It reads them from `--ship-dir`, or from `ships/<slug>` in the berth state directory (`--state-dir`) when one berth serves several Ships. When `--ship-dir` is set, it is the only place checked. If there is no `ship.yaml`, `ship.yml` or `ship.json` there, the berth runs nothing and reports the run as `failed`. If the folder is a git repository, the manifest file must be committed; the berth does not detect uncommitted edits to it.
 
 `sy berth join` pulls queued runs over HTTPS, executes them inside local isolated Berths with your local credentials, scrubs secret material before reporting, and syncs multi-port Logbook receipts back to your Harbor.
 
@@ -368,7 +371,7 @@ Run via `./bin/sy` (zero install) or `sy` (after `pip install -e .`):
 | `sy commission PACKAGE [--dest DIR] [--force] [--tag TAG ... \| --no-tags] [--json]` | Validate a Shipbroker `ship.v1` package (`ship.yaml`/`ship.yml`/`ship.json`), rerun Sea Trials, compile `pack.v1.json`, and record a Logbook receipt (including tag provenance). |
 | `sy compatibility TARGET (--berth-json JSON \| --berth-file FILE) [--tag TAG ... \| --no-tags] [--json]` | Compare a commissioned Harbor (`pack.v1.json`) or Ship package's provider/runtime tags against a berth (`compatible`, `needs-connector`, `incompatible`, `unknown`). |
 | `sy launch HARBOR_DIR [--dry-run] [--execute --packet FILE [--config PATH] [--dock local\|pr\|merge] [--force --force-reason TEXT] [--keep-worktree]] [--json]` | Verify a commissioned Harbor (`ready` / `--dry-run`), or pass `--execute --packet FILE` to dispatch the Order through `sy sling` (defaults to `<HARBOR_DIR>/shipyard.toml` and `--dock local`). |
-| `sy berth join --harbor-url URL --berth-id ID --berth-name NAME --token TOKEN [--once]` | Attach a local VPS or workstation to Managed Harbor (`app.futr.work`) as a BYOB Berth with local-only secrets and multi-port Logbook sync. |
+| `sy berth join --harbor-url URL --berth-id ID --berth-name NAME --token TOKEN [--ship-dir DIR] [--state-dir DIR] [--once]` | Attach a local VPS or workstation to Managed Harbor (`app.futr.work`) as a BYOB Berth with local-only secrets and multi-port Logbook sync. |
 | `sy logbook list [--scope S] [--kind K] [--limit N] [--json]` | List admitted Logbook entries (`fact`, `receipt`, `lesson`, `quarantine`). |
 | `sy logbook search QUERY [--scope S] [--limit N] [--json]` | Search Logbook entries using SQLite FTS/token lookup. |
 | `sy logbook stats [--json]` | Show Logbook counts by kind and scope. |
@@ -447,5 +450,5 @@ offline_workload in the ship manifest. Supply image (local sha256 image ID), com
 (argv) and network ("none"). Commission locally, then use the container backend with
 --ship-dir set to the commissioned directory. Keep credentials and unrelated files outside
 that directory. The package owns its command, and the pulled job must agree with it.
-A queue can set requires_local_package on the execution spec to refuse ephemeral
-execution. Sea trials remain independent of workload execution.
+A queue can set requires_local_package on the execution spec to require --ship-dir and
+a commissioned offline workload. Sea trials remain independent of workload execution.
