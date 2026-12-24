@@ -18,6 +18,7 @@ from typing import Any
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
+from shipyard import berth_join
 from shipyard.berth import HOST_ONLY_ENV
 from shipyard.berth_join import contains_secret_leak, parse_env_file, redact_text
 from shipyard.cli import main as sy_main
@@ -442,15 +443,31 @@ class BerthJoinTests(unittest.TestCase):
         (no_manifest / "README.md").write_text("not a ship\n", encoding="utf-8")
         a_file = self.root / "a-file"
         a_file.write_text("", encoding="utf-8")
+        loop = self.root / "loop"
+        loop.symlink_to(loop)
+        uncommitted = self.root / "uncommitted"
+        uncommitted.mkdir()
+        subprocess.run(["git", "init", "-q", "-b", "main"], cwd=uncommitted, check=True)
+        subprocess.run(
+            ["git", "-c", "user.name=T", "-c", "user.email=t@e.i", "commit", "-qm", "init", "--allow-empty"],
+            cwd=uncommitted,
+            check=True,
+        )
+        _write_ship(uncommitted)
+        fake_runtime = self.root / "fake-runtime"
+        fake_runtime.write_text(f"#!/bin/sh\ntouch '{marker}'\n", encoding="utf-8")
+        fake_runtime.chmod(0o755)
         empty_state = self.root / "state-empty-folder"
         (empty_state / "ships" / "lost-ship").mkdir(parents=True)
         cases: list[tuple[str, Path, list[str]]] = [
             ("no folder", self.root / "state-none", []),
-            ("no folder, container", self.root / "state-ctr", ["--backend", "container"]),
+            ("no folder, container", self.root / "state-ctr", ["--backend", "container", "--container-runtime", str(fake_runtime)]),
             ("empty ships folder", empty_state, []),
             ("ship-dir without manifest", self.root / "state-dir1", ["--ship-dir", str(no_manifest)]),
             ("ship-dir does not exist", self.root / "state-dir2", ["--ship-dir", str(self.root / "gone")]),
             ("ship-dir is a file", self.root / "state-dir3", ["--ship-dir", str(a_file)]),
+            ("ship-dir is a symlink loop", self.root / "state-dir4", ["--ship-dir", str(loop)]),
+            ("manifest not committed", self.root / "state-dir5", ["--ship-dir", str(uncommitted)]),
         ]
         for i, (label, state_dir, extra) in enumerate(cases):
             with self.subTest(label):
@@ -480,9 +497,46 @@ class BerthJoinTests(unittest.TestCase):
                 receipt = self.state.receipts[-1]
                 self.assertEqual((receipt["status"], receipt["exit_code"]), ("failed", 1))
                 self.assertFalse(receipt["gate_summary"]["sea_trials_ok"])
-                self.assertIn("ship files not found", receipt["output_summary"])
-                self.assertIn("--ship-dir", receipt["output_summary"])
+                self.assertRegex(receipt["output_summary"], r"ship files (not found|could not be read)")
+                self.assertIn("nothing was run", receipt["output_summary"])
                 self.assertNotIn(str(self.root), json.dumps([self.state.receipts, self.state.logbook_batches]))
+
+    @unittest.skipIf(os.geteuid() == 0, "root can read every file")
+    def test_unreadable_manifest_error_hides_the_local_path(self) -> None:
+        ship = self.root / "ships" / "ship"
+        _write_ship(ship)
+        for target in (ship / "ship.json", ship):
+            with self.subTest(target.name):
+                mode = stat.S_IMODE(target.stat().st_mode)
+                target.chmod(0)
+                try:
+                    with self.assertRaises(berth_join.BerthJoinError) as caught:
+                        berth_join._resolve_workspace({"slug": "ship"}, ship_dir=None, state_dir=self.root)
+                finally:
+                    target.chmod(mode)
+                self.assertIn("could not be read", str(caught.exception))
+                self.assertNotIn(str(self.root), str(caught.exception))
+
+    def test_berth_keeps_serving_after_a_run_with_missing_ship_files(self) -> None:
+        state_dir = self.root / "berth-state"
+        _write_ship(state_dir / "ships" / "found-ship")
+        for slug in ("lost-ship", "found-ship"):
+            self.state.jobs.append(
+                _make_job(run_id=f"run_{slug}", ship_id=slug, slug=slug, command=[sys.executable, "-c", "print('hi')"])
+            )
+        berth_join.join_berth(
+            harbor_url=self.harbor_url,
+            berth_name="busy-box",
+            login_email="ops@acme.invalid",
+            login_password="pass" + "-fixture-10",
+            state_dir=state_dir,
+            poll_interval=0,
+            max_cycles=2,
+        )
+        self.assertEqual(
+            [(r["run_id"], r["status"]) for r in self.state.receipts],
+            [("run_lost-ship", "failed"), ("run_found-ship", "accepted")],
+        )
 
     def test_ship_files_in_state_dir_run_in_an_isolated_copy(self) -> None:
         state_dir = self.root / "berth-state"

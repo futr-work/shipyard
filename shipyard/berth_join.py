@@ -626,16 +626,29 @@ def _resolve_workspace(
     """
     slug = str(ship.get("slug") or ship.get("id") or "").strip()
     if ship_dir is not None:
-        workspace, where = Path(ship_dir).resolve(), "the --ship-dir folder"
+        candidate, where = Path(ship_dir), "the --ship-dir folder"
     else:
-        workspace = (state_dir / "ships" / slug).resolve() if slug else None
+        candidate = state_dir / "ships" / slug if slug else None
         where = f"ships/{slug or '<slug>'} in the berth state directory"
-    if workspace is not None:
+    if candidate is not None:
         try:
-            load_ship_manifest(workspace)
-            return workspace
+            workspace = candidate.resolve()
+            _, manifest_path = load_ship_manifest(workspace)
         except (FileNotFoundError, NotADirectoryError):
             pass
+        except (OSError, RuntimeError, ValueError) as exc:  # e.g. unreadable file, symlink loop
+            if isinstance(exc, ValueError) and not isinstance(exc.__cause__, OSError):
+                raise  # malformed manifest: the loader's message names the file, not its path
+            raise BerthJoinError(
+                f"ship files could not be read from {where} ({type(exc).__name__}); nothing was run"
+            ) from exc
+        else:
+            # A git-backed lane holds only committed files.
+            if _is_git_repo(workspace) and not _is_committed(workspace, manifest_path.name):
+                raise BerthJoinError(
+                    f"ship files not found: {manifest_path.name} in {where} is not committed to git; nothing was run"
+                )
+            return workspace
     raise BerthJoinError(
         f"ship files not found: no ship.yaml, ship.yml or ship.json in {where}; nothing was run. "
         "Put the ship package there or start the berth with --ship-dir"
@@ -725,6 +738,11 @@ def _is_git_repo(path: Path) -> bool:
         return False
     proc = subprocess.run(["git", "rev-parse", "--is-inside-work-tree"], cwd=path, capture_output=True, text=True)
     return proc.returncode == 0 and proc.stdout.strip() == "true"
+
+
+def _is_committed(repo: Path, name: str) -> bool:
+    proc = subprocess.run(["git", "cat-file", "-e", f"HEAD:{name}"], cwd=repo, capture_output=True)
+    return proc.returncode == 0
 
 
 def _git_current_branch(path: Path) -> str:
@@ -1479,7 +1497,7 @@ def join_berth(
         raise BerthJoinError("--poll-interval must be non-negative")
 
     resolved_state = Path(state_dir or DEFAULT_STATE_DIR).resolve()
-    resolved_ship_dir = Path(ship_dir).resolve() if ship_dir else None
+    resolved_ship_dir = Path(ship_dir).absolute() if ship_dir else None
     resolved_secrets = Path(secrets_file).resolve() if secrets_file else None
     if resolved_secrets is not None and not resolved_secrets.is_file():
         raise BerthJoinError(f"secrets file not found: {resolved_secrets}")

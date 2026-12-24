@@ -9,7 +9,7 @@ All notable changes to Shipyard are recorded here. Versions follow [Semantic Ver
 - `POST /v1/fetch` accepts an optional `focus` (research question or keywords). HTML→text now keeps headings (`## …`) and table rows (`| a | b |`). Pages longer than the 24k-char cap keep the headings and the passages that best match `focus` (keyword overlap; a table row brings its header row and section heading), in page order, with `[... N chars elided ...]` markers. Without `focus` the head is kept, as before. `focus` cannot change the allowlist or budgets (futr-work/shipbroker#14).
 
 ### Fixed
-- `sy berth join` fails a run when it can't find the Ship's files (`ship.yaml`, `ship.yml` or `ship.json` in `--ship-dir` or `<state-dir>/ships/<slug>`). Before, it ran the queued command in an empty folder and could report `accepted`. Berths started without either now report every run as `failed` until the Ship's files are added (#61).
+- `sy berth join` fails a run when it can't find the Ship's files (`ship.yaml`, `ship.yml` or `ship.json` in `--ship-dir`, or in `<state-dir>/ships/<slug>` when `--ship-dir` is not set; committed, if the folder is a git repository). Before, it ran the queued command in an empty folder and could report `accepted`. Berths started without either now report every run as `failed` until the Ship's files are added (#61).
 - The voyage gateway defaults base URLs for known providers (`gemini`, `openai`, `anthropic`, `openrouter`); `<PROVIDER>_BASE_URL` still overrides (#53).
 
 ## [0.6.0] - 2026-12-19
