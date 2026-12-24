@@ -10,6 +10,7 @@ All notable changes to Shipyard are recorded here. Versions follow [Semantic Ver
 
 ### Fixed
 - `sy berth join` fails a run when it can't find the Ship's files (`ship.yaml`, `ship.yml` or `ship.json` in `--ship-dir`, or in `<state-dir>/ships/<slug>` when `--ship-dir` is not set; committed, if the folder is a git repository). Before, it ran the queued command in an empty folder and could report `accepted`. Berths started without either now report every run as `failed` until the Ship's files are added (#61).
+- `sy berth join` fails a run when the Ship has no job: no `voyage` or offline workload in its manifest, and a queue command that is missing or marked `execution_spec.placeholder: true`. Before, the placeholder or the Ship's sea trials ran and could be reported as `accepted` (#63).
 - The voyage gateway defaults base URLs for known providers (`gemini`, `openai`, `anthropic`, `openrouter`); `<PROVIDER>_BASE_URL` still overrides (#53).
 
 ## [0.6.0] - 2026-12-19

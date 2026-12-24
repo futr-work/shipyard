@@ -133,6 +133,8 @@ bin/sy berth join \
 
 The berth needs the Ship's own files. It reads them from `--ship-dir`, or from `ships/<slug>` in the berth state directory (`--state-dir`) when one berth serves several Ships. When `--ship-dir` is set, it is the only place checked. If there is no `ship.yaml`, `ship.yml` or `ship.json` there, the berth runs nothing and reports the run as `failed`. If the folder is a git repository, the manifest file must be committed; the berth does not detect uncommitted edits to it.
 
+The Ship also needs a job: a `voyage` in its manifest, an offline workload, or a real command from the queue. A queue marks a stand-in command with `execution_spec.placeholder: true`. If there is no `voyage` or offline workload and the queue's command is missing or marked that way, the berth runs nothing and reports the run as `failed`. Sea trials alone don't count as a job.
+
 `sy berth join` pulls queued runs over HTTPS, executes them inside local isolated Berths with your local credentials, scrubs secret material before reporting, and syncs multi-port Logbook receipts back to your Harbor.
 
 **5. Inspect live Yard status, Radar signals, and the Logbook:**

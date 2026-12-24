@@ -1066,8 +1066,11 @@ def execute_job_locally(
             execution_spec = pinned
             commands = [pinned["command"]]
         else:
-            commands = _resolve_commands(ship, execution_spec, workspace)
             voyage = _load_local_voyage(workspace)
+            # Sea trials test a Ship; they are not its job. Neither is a queue's placeholder command.
+            if voyage is None and (not execution_spec.get("command") or execution_spec.get("placeholder") is True):
+                raise BerthJoinError("this Ship has no job to run: its manifest declares no voyage; nothing was run")
+            commands = _resolve_commands(ship, execution_spec, workspace)
             voyage_state["declared"] = voyage is not None
         # Keep host environment scrubbed; forward only safe base env + local resolved secret slots.
         sub_env = scrubbed_env(environ=dict(environ) if environ is not None else None)
