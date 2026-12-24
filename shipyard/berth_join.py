@@ -619,21 +619,27 @@ def _resolve_workspace(
     *,
     ship_dir: Path | None,
     state_dir: Path,
-    run_id: str,
-) -> tuple[Path, bool]:
-    if ship_dir is not None:
-        resolved = Path(ship_dir).resolve()
-        if not resolved.exists():
-            raise BerthJoinError(f"--ship-dir does not exist: {resolved}")
-        return resolved, False
+) -> Path:
+    """Find the Ship's local files. Never substitute an empty folder for them.
+
+    Error text reaches Harbor in the receipt, so it must not contain local paths.
+    """
     slug = str(ship.get("slug") or ship.get("id") or "").strip()
-    if slug:
-        candidate = state_dir / "ships" / slug
-        if candidate.is_dir():
-            return candidate.resolve(), False
-    ephemeral = (state_dir / "work" / run_id).resolve()
-    ephemeral.mkdir(parents=True, exist_ok=True)
-    return ephemeral, True
+    if ship_dir is not None:
+        workspace, where = Path(ship_dir).resolve(), "the --ship-dir folder"
+    else:
+        workspace = (state_dir / "ships" / slug).resolve() if slug else None
+        where = f"ships/{slug or '<slug>'} in the berth state directory"
+    if workspace is not None:
+        try:
+            load_ship_manifest(workspace)
+            return workspace
+        except (FileNotFoundError, NotADirectoryError):
+            pass
+    raise BerthJoinError(
+        f"ship files not found: no ship.yaml, ship.yml or ship.json in {where}; nothing was run. "
+        "Put the ship package there or start the berth with --ship-dir"
+    )
 
 
 def _offline_spec(
@@ -1026,11 +1032,11 @@ def execute_job_locally(
         summary = f"missing local secret slot: {', '.join(missing_required)}"
         return receipt_for("failed", 1, 0, summary), known_secrets
 
-    workspace, ephemeral = _resolve_workspace(ship, ship_dir=ship_dir, state_dir=state_dir, run_id=run_id)
     start = time.monotonic()
     try:
         if not ship_dir and execution_spec.get("requires_local_package"):
             raise ValueError("offline workload requires --ship-dir")
+        workspace = _resolve_workspace(ship, ship_dir=ship_dir, state_dir=state_dir)
         pinned = _offline_spec(workspace, ship, execution_spec, backend) if ship_dir else None
         voyage = None
         if pinned is not None:
@@ -1121,9 +1127,6 @@ def execute_job_locally(
         duration_ms = max(0, int((time.monotonic() - start) * 1000))
         voyage_state["outputs"] = {}
         return receipt_for("failed", 1, duration_ms, redact_text(str(exc), known_secrets)[:4000]), known_secrets
-    finally:
-        if ephemeral:
-            shutil.rmtree(workspace, ignore_errors=True)
 
     duration_ms = max(0, int((time.monotonic() - start) * 1000))
     outputs = voyage_state["outputs"]
