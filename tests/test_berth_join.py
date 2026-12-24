@@ -564,6 +564,49 @@ class BerthJoinTests(unittest.TestCase):
             [("run_lost-ship", "failed"), ("run_found-ship", "accepted")],
         )
 
+    def test_ship_without_a_job_fails_without_running_anything(self) -> None:
+        state_dir = self.root / "berth-state"
+        marker = self.root / "should_not_exist.txt"
+        touch = [sys.executable, "-c", f"open({str(marker)!r}, 'w').write('ran')"]
+        ship = state_dir / "ships" / "idle-ship"
+        _write_ship(ship)
+        (ship / "ship.json").write_text(
+            json.dumps({"hull": {"id": "idle-ship"}, "sea_trials": {"commands": [touch]}}), encoding="utf-8"
+        )
+        specs: list[tuple[str, dict[str, Any], str]] = [
+            ("placeholder command", {"command": touch, "placeholder": True}, "failed"),
+            ("placeholder with queue sea trials", {"command": touch, "placeholder": True, "sea_trials": [touch]}, "failed"),
+            ("no command, only sea trials", {"sea_trials": [touch]}, "failed"),
+            ("empty spec", {}, "failed"),
+            ("command is a string", {"command": "echo hello", "sea_trials": [touch]}, "failed"),
+            ("command is an object", {"command": {"run": "x"}, "sea_trials": [touch]}, "failed"),
+            ("real command, no flag", {"command": [sys.executable, "-c", "print('real')"]}, "accepted"),
+            ("real command", {"command": [sys.executable, "-c", "print('real')"], "placeholder": False}, "accepted"),
+        ]
+        for i, (label, spec, expected) in enumerate(specs):
+            with self.subTest(label):
+                job = _make_job(run_id=f"run_idle_{i}", ship_id="shp_idle", slug="idle-ship", command=touch)
+                job["execution_spec"] = spec
+                self.state.jobs.append(job)
+                rc = sy_main(
+                    [
+                        "berth", "join",
+                        "--harbor-url", self.harbor_url,
+                        "--berth-name", "idle-box",
+                        "--login-email", "ops@acme.invalid",
+                        "--login-password", "pass" + "-fixture-11",
+                        "--state-dir", str(state_dir),
+                        "--once",
+                    ]
+                )
+                self.assertEqual(rc, 0)
+                receipt = self.state.receipts[-1]
+                self.assertEqual((len(self.state.receipts), receipt["status"]), (i + 1, expected))
+                self.assertFalse(marker.exists())
+                if expected == "failed":
+                    self.assertIn("no job to run", receipt["output_summary"])
+                    self.assertFalse(receipt["gate_summary"]["sea_trials_ok"])
+
     def test_ship_files_in_state_dir_run_in_an_isolated_copy(self) -> None:
         state_dir = self.root / "berth-state"
         ship = state_dir / "ships" / "found-ship"
