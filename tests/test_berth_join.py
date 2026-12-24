@@ -501,6 +501,32 @@ class BerthJoinTests(unittest.TestCase):
                 self.assertIn("nothing was run", receipt["output_summary"])
                 self.assertNotIn(str(self.root), json.dumps([self.state.receipts, self.state.logbook_batches]))
 
+    def test_queue_slug_cannot_point_outside_the_ships_folder(self) -> None:
+        outside = self.root / "outside"
+        _write_ship(outside)
+        (self.root / "state" / "ships").mkdir(parents=True)
+        for slug in ("../../outside", str(outside), "..", ".", ""):
+            with self.subTest(slug):
+                with self.assertRaises(berth_join.BerthJoinError) as caught:
+                    berth_join._resolve_workspace({"slug": slug}, ship_dir=None, state_dir=self.root / "state")
+                self.assertIn("ships/<slug>", str(caught.exception))
+                self.assertNotIn("outside", str(caught.exception))
+
+    def test_committed_directory_does_not_count_as_a_committed_manifest(self) -> None:
+        repo = self.root / "repo"
+        (repo / "ship.json").mkdir(parents=True)
+        (repo / "ship.json" / "x").write_text("x", encoding="utf-8")
+        subprocess.run(["git", "init", "-q", "-b", "main"], cwd=repo, check=True)
+        subprocess.run(["git", "add", "."], cwd=repo, check=True)
+        subprocess.run(
+            ["git", "-c", "user.name=T", "-c", "user.email=t@e.i", "commit", "-qm", "init"], cwd=repo, check=True
+        )
+        (repo / "ship.json" / "x").unlink()
+        (repo / "ship.json").rmdir()
+        _write_ship(repo)
+        with self.assertRaisesRegex(berth_join.BerthJoinError, "not committed"):
+            berth_join._resolve_workspace({"slug": "s"}, ship_dir=repo, state_dir=self.root)
+
     @unittest.skipIf(os.geteuid() == 0, "root can read every file")
     def test_unreadable_manifest_error_hides_the_local_path(self) -> None:
         ship = self.root / "ships" / "ship"

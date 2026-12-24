@@ -628,8 +628,10 @@ def _resolve_workspace(
     if ship_dir is not None:
         candidate, where = Path(ship_dir), "the --ship-dir folder"
     else:
-        candidate = state_dir / "ships" / slug if slug else None
-        where = f"ships/{slug or '<slug>'} in the berth state directory"
+        # The slug comes from the queue: accept one plain folder name only.
+        safe = re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}", slug) is not None
+        candidate = state_dir / "ships" / slug if safe else None
+        where = f"ships/{slug if safe else '<slug>'} in the berth state directory"
     if candidate is not None:
         try:
             workspace = candidate.resolve()
@@ -741,8 +743,9 @@ def _is_git_repo(path: Path) -> bool:
 
 
 def _is_committed(repo: Path, name: str) -> bool:
-    proc = subprocess.run(["git", "cat-file", "-e", f"HEAD:{name}"], cwd=repo, capture_output=True)
-    return proc.returncode == 0
+    """True when HEAD holds ``name`` as a regular file (not a directory or symlink)."""
+    proc = subprocess.run(["git", "ls-tree", "HEAD", "--", name], cwd=repo, capture_output=True, text=True)
+    return proc.returncode == 0 and proc.stdout.startswith("100")
 
 
 def _git_current_branch(path: Path) -> str:

@@ -131,7 +131,7 @@ bin/sy berth join \
   --ship-dir /path/to/ship-package
 ```
 
-The berth needs the Ship's own files. It reads them from `--ship-dir`, or from `ships/<slug>` in the berth state directory (`--state-dir`) when one berth serves several Ships. When `--ship-dir` is set, it is the only place checked. If there is no `ship.yaml`, `ship.yml` or `ship.json` there, the berth runs nothing and reports the run as `failed`. If the folder is a git repository, the manifest must be committed.
+The berth needs the Ship's own files. It reads them from `--ship-dir`, or from `ships/<slug>` in the berth state directory (`--state-dir`) when one berth serves several Ships. When `--ship-dir` is set, it is the only place checked. If there is no `ship.yaml`, `ship.yml` or `ship.json` there, the berth runs nothing and reports the run as `failed`. If the folder is a git repository, the manifest file must be committed; the berth does not detect uncommitted edits to it.
 
 `sy berth join` pulls queued runs over HTTPS, executes them inside local isolated Berths with your local credentials, scrubs secret material before reporting, and syncs multi-port Logbook receipts back to your Harbor.
 
