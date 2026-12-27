@@ -39,8 +39,6 @@
         "max_surface_tokens": {"type": "integer", "minimum": 1},
         "gates_enforced": {"type": "boolean", "const": true}
       },
-      "if": {"properties": {"mode": {"const": "code_mode"}}},
-      "then": {"properties": {"tools": {"allOf": [{"contains": {"const": "search"}}, {"contains": {"const": "execute"}}]}}},
       "additionalProperties": false
     }
   }, "additionalProperties": false

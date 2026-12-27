@@ -2,12 +2,13 @@
 
 from __future__ import annotations
 
+import copy
 import hashlib
+import inspect
 import json
 import math
 import re
 import threading
-import uuid
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Any, Callable, Protocol
@@ -18,6 +19,21 @@ MCP_PROTOCOL_VERSION = "2026-07-28"
 DEFAULT_MAX_SURFACE_TOKENS = 1000
 MAX_JSON_DEPTH = 64
 VALID_HUMAN_GATES = ("spend", "deploy", "external_send")
+SUPPORTED_SCHEMA_KEYWORDS = frozenset({
+    "type",
+    "const",
+    "enum",
+    "minLength",
+    "pattern",
+    "minimum",
+    "maximum",
+    "minItems",
+    "maxItems",
+    "items",
+    "required",
+    "properties",
+    "additionalProperties",
+})
 DEFAULT_PACK_TOOL_SURFACE: dict[str, Any] = {
     "protocol": "mcp",
     "protocol_version": MCP_PROTOCOL_VERSION,
@@ -46,13 +62,14 @@ class SpendLedgerProtocol(Protocol):
 
 @dataclass(frozen=True)
 class ApprovalRequest:
-    """Immutable approval request bound to batch, call index, args digest, and cost."""
+    """Immutable approval request bound to deterministic batch digest, call index, and args."""
 
     gate: str
     tool_name: str
+    args: dict[str, Any]
     args_sha256: str
     call_index: int
-    batch_id: str
+    batch_digest: str
     cost_usd: float
     credential_refs: tuple[str, ...]
 
@@ -73,7 +90,7 @@ class ToolSpec:
 
 @dataclass
 class InMemorySpendLedger:
-    """Test/local in-memory daily spend ledger keyed by UTC YYYY-MM-DD."""
+    """Test/local in-memory daily spend ledger keyed by UTC YYYY-MM-DD (not for multi-worker prod)."""
 
     _spent_by_day: dict[str, float] = field(default_factory=dict)
     _lock: threading.Lock = field(default_factory=threading.Lock, repr=False)
@@ -92,10 +109,6 @@ class InMemorySpendLedger:
             return projected
 
 
-# Backwards-compatible alias
-SpendLedger = InMemorySpendLedger
-
-
 @dataclass(frozen=True)
 class ExecutionContext:
     """Trusted server-side execution context (never supplied by the MCP client)."""
@@ -104,6 +117,26 @@ class ExecutionContext:
     approval_verifier: Callable[[ApprovalRequest], bool] | None = None
     spend_ledger: SpendLedgerProtocol | None = None
     utc_day: str | None = None
+
+
+def _validate_supported_schema(schema: Any, where: str = "parameters", depth: int = 0) -> None:
+    if depth > MAX_JSON_DEPTH:
+        raise CodeModeInputError(f"{where}: schema nesting depth exceeds maximum")
+    if not isinstance(schema, dict):
+        raise CodeModeInputError(f"{where}: schema must be an object")
+    unsupported = [k for k in schema if k not in SUPPORTED_SCHEMA_KEYWORDS]
+    if unsupported:
+        raise CodeModeInputError(f"{where}: unsupported schema keywords: {', '.join(sorted(unsupported))}")
+    if "additionalProperties" in schema and not isinstance(schema["additionalProperties"], bool):
+        raise CodeModeInputError(f"{where}: schema-valued additionalProperties is not supported")
+    if "items" in schema:
+        _validate_supported_schema(schema["items"], f"{where}.items", depth + 1)
+    if "properties" in schema:
+        props = schema["properties"]
+        if not isinstance(props, dict):
+            raise CodeModeInputError(f"{where}.properties must be an object")
+        for key, child in props.items():
+            _validate_supported_schema(child, f"{where}.properties.{key}", depth + 1)
 
 
 @dataclass
@@ -117,8 +150,7 @@ class ToolRegistry:
             raise CodeModeInputError("tool name must be non-empty")
         if spec.name in self._tools:
             raise CodeModeInputError(f"duplicate tool registration: {spec.name}")
-        if not isinstance(spec.parameters, dict):
-            raise CodeModeInputError("tool parameters must be a JSON Schema object")
+        _validate_supported_schema(spec.parameters, f"{spec.name}.parameters")
         if spec.gate is not None and spec.gate not in VALID_HUMAN_GATES:
             raise CodeModeInputError(f"unknown gate category: {spec.gate}")
         if spec.mutating and spec.gate is None:
@@ -184,6 +216,8 @@ def _validate_vault(vault: dict[str, str] | None) -> dict[str, str]:
 def _scrub_secrets(value: Any, vault: dict[str, str], depth: int = 0) -> Any:
     if depth > MAX_JSON_DEPTH:
         raise CodeModeInputError("output nesting depth exceeds maximum")
+    if inspect.isawaitable(value):
+        raise CodeModeInputError("awaitable output is not supported")
     secrets = sorted(vault.values(), key=len, reverse=True)
     if isinstance(value, str):
         redacted = value
@@ -191,19 +225,22 @@ def _scrub_secrets(value: Any, vault: dict[str, str], depth: int = 0) -> Any:
             if secret in redacted:
                 redacted = redacted.replace(secret, "<SEALED>")
         return redacted
-    if isinstance(value, bytes):
-        return _scrub_secrets(value.decode("utf-8", errors="replace"), vault, depth + 1)
-    if isinstance(value, (list, tuple, set, frozenset)):
+    if isinstance(value, list):
         return [_scrub_secrets(item, vault, depth + 1) for item in value]
     if isinstance(value, dict):
-        return {_scrub_secrets(str(k), vault, depth + 1): _scrub_secrets(v, vault, depth + 1) for k, v in value.items()}
+        out: dict[str, Any] = {}
+        for k, v in value.items():
+            if not isinstance(k, str):
+                raise CodeModeInputError("dict keys in output must be strings")
+            out[_scrub_secrets(k, vault, depth + 1)] = _scrub_secrets(v, vault, depth + 1)
+        return out
     if isinstance(value, float):
         if not math.isfinite(value):
             raise CodeModeInputError("non-finite float in output")
         return value
     if isinstance(value, (int, bool)) or value is None:
         return value
-    return _scrub_secrets(str(value), vault, depth + 1)
+    raise CodeModeInputError(f"non-JSON output type: {type(value).__name__}")
 
 
 def _is_finite_number(val: Any) -> bool:
@@ -295,8 +332,12 @@ def check_gates(
     """Enforce gates.v1 as a non-bypassable fail-closed mutation boundary."""
     if not isinstance(gate_policy, dict) or gate_policy.get("untrusted_input_airgap") is not True:
         raise GateDeniedError("gates.v1: untrusted_input_airgap must be true")
-    if context.untrusted_input is not False and (spec.mutating or spec.gate is not None or spec.default_cost_usd > 0):
-        raise GateDeniedError(f"gates.v1: untrusted input cannot trigger mutating/gated tool '{spec.name}'")
+    if context.untrusted_input is not False and (
+        spec.mutating or spec.gate is not None or spec.default_cost_usd > 0 or bool(approval_req.credential_refs)
+    ):
+        raise GateDeniedError(
+            f"gates.v1: untrusted input cannot trigger mutating/gated/credentialed tool '{spec.name}' (batch_digest={approval_req.batch_digest})"
+        )
 
     human_gates = gate_policy.get("human_gates")
     if not isinstance(human_gates, dict):
@@ -309,7 +350,9 @@ def check_gates(
             raise GateDeniedError(f"gates.v1: human_gates.{spec.gate} must be boolean")
         if gate_flag is True:
             if context.approval_verifier is None or context.approval_verifier(approval_req) is not True:
-                raise GateDeniedError(f"gates.v1: human gate '{spec.gate}' requires server-verified approval")
+                raise GateDeniedError(
+                    f"gates.v1: human gate '{spec.gate}' requires server-verified approval (batch_digest={approval_req.batch_digest})"
+                )
 
 
 def execute_codemode(
@@ -320,26 +363,30 @@ def execute_codemode(
     credential_vault: dict[str, str] | None = None,
     context: ExecutionContext | None = None,
 ) -> dict[str, Any]:
-    """Two-pass sandboxed Code Mode execution: authorize entire batch first, then execute."""
+    """Two-pass Code Mode execution: authorize entire batch first, then execute."""
     if not isinstance(calls, list) or not calls or len(calls) > 20:
         raise CodeModeInputError("calls must be a non-empty list of at most 20 steps")
     if _has_non_finite(calls):
         raise CodeModeInputError("calls contain non-finite numeric values")
 
+    calls_copy = copy.deepcopy(calls)
+    batch_digest = hashlib.sha256(
+        json.dumps(calls_copy, sort_keys=True, allow_nan=False).encode("utf-8")
+    ).hexdigest()
     ctx = context if context is not None else ExecutionContext(untrusted_input=True)
     vault = _validate_vault(credential_vault)
-    batch_id = uuid.uuid4().hex
     day = ctx.utc_day or datetime.now(timezone.utc).date().isoformat()
 
     # Pass 1: validate, authorize gates, check credential allowlists, and reserve batch spend atomically.
     prepared: list[tuple[ToolSpec, dict[str, Any], dict[str, str]]] = []
     gates_checked: list[str] = []
     total_batch_cost = 0.0
+    call_item_schema = codemode_tool_definitions()[1]["inputSchema"]["properties"]["calls"]["items"]
 
-    for index, call in enumerate(calls):
+    for index, call in enumerate(calls_copy):
         if not isinstance(call, dict):
             raise CodeModeInputError(f"calls[{index}] must be an object")
-        _validate_against_schema(call, codemode_tool_definitions()[1]["inputSchema"]["properties"]["calls"]["items"], f"calls[{index}]")
+        _validate_against_schema(call, call_item_schema, f"calls[{index}]")
         tool_name = call["tool"]
         args = call.get("args", {})
 
@@ -361,9 +408,10 @@ def execute_codemode(
         approval_req = ApprovalRequest(
             gate=spec.gate or "",
             tool_name=spec.name,
+            args=copy.deepcopy(args),
             args_sha256=args_digest,
             call_index=index,
-            batch_id=batch_id,
+            batch_digest=batch_digest,
             cost_usd=spec.default_cost_usd,
             credential_refs=tuple(cred_refs),
         )
@@ -390,13 +438,15 @@ def execute_codemode(
         except Exception as exc:
             results.append({
                 "tool": spec.name,
-                "executed": False,
+                "attempted": True,
+                "executed": "unknown",
+                "completed": False,
                 "ok": False,
                 "error": _scrub_secrets(str(exc), vault),
             })
             return {
                 "ok": False,
-                "batch_id": batch_id,
+                "batch_digest": batch_digest,
                 "sealed_credentials": True,
                 "gates_checked": gates_checked,
                 "results": results,
@@ -407,27 +457,31 @@ def execute_codemode(
         except Exception:
             results.append({
                 "tool": spec.name,
+                "attempted": True,
                 "executed": True,
+                "completed": True,
                 "ok": False,
                 "error": "executed, output unavailable or non-JSON",
             })
             return {
                 "ok": False,
-                "batch_id": batch_id,
+                "batch_digest": batch_digest,
                 "sealed_credentials": True,
                 "gates_checked": gates_checked,
                 "results": results,
             }
         results.append({
             "tool": spec.name,
+            "attempted": True,
             "executed": True,
+            "completed": True,
             "ok": True,
             "output": scrubbed,
         })
 
     return {
         "ok": True,
-        "batch_id": batch_id,
+        "batch_digest": batch_digest,
         "sealed_credentials": True,
         "gates_checked": gates_checked,
         "results": results,
@@ -525,7 +579,7 @@ def handle_mcp_request(
 
         has_id = "id" in data
         req_id = data.get("id")
-        if has_id and (isinstance(req_id, bool) or (req_id is not None and not isinstance(req_id, (str, int)))):
+        if has_id and (isinstance(req_id, bool) or not isinstance(req_id, (str, int))):
             return _jsonrpc_error(None, -32600, "Invalid Request: bad id")
         if data.get("jsonrpc") != "2.0" or not isinstance(data.get("method"), str):
             return _jsonrpc_error(req_id, -32600, "Invalid Request")
@@ -544,7 +598,7 @@ def handle_mcp_request(
         if meta is not None:
             if not isinstance(meta, dict):
                 return _jsonrpc_error(req_id, -32602, "Invalid _meta")
-            req_ver = meta.get("protocolVersion")
+            req_ver = meta.get("io.modelcontextprotocol/protocolVersion", meta.get("protocolVersion"))
             if req_ver is not None and req_ver != MCP_PROTOCOL_VERSION:
                 return _jsonrpc_error(req_id, -32602, f"Unsupported protocolVersion: {req_ver}")
 

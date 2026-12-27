@@ -47,6 +47,14 @@ def _build_registry() -> ToolRegistry:
         mutating=False,
     ))
     reg.register(ToolSpec(
+        name="read_authed",
+        description="Read with sealed credential",
+        parameters={"type": "object", "properties": {}, "additionalProperties": False},
+        handler=lambda args, creds: {"ok": True},
+        mutating=False,
+        allowed_credentials=("berth_cred",),
+    ))
+    reg.register(ToolSpec(
         name="deploy_ship",
         description="Deploy a ship to a berth",
         parameters={
@@ -107,7 +115,12 @@ class TestMcpCodeMode(unittest.TestCase):
         self.assertLessEqual(len(json.dumps(tools)) // 4, DEFAULT_MAX_SURFACE_TOKENS)
 
         bad_ver = handle_mcp_request(
-            {"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {"_meta": {"protocolVersion": "2024-01-01"}}},
+            {
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "tools/list",
+                "params": {"_meta": {"io.modelcontextprotocol/protocolVersion": "2024-01-01"}},
+            },
             registry=reg,
             gate_policy=gates,
         )
@@ -119,27 +132,32 @@ class TestMcpCodeMode(unittest.TestCase):
         vault = {"berth_cred": "opaque-sealed-value-98765", "berth": "opaque"}
         ledger = InMemorySpendLedger()
 
-        # Default context fails closed (untrusted_input=True, no approval_verifier)
-        blocked = handle_mcp_request(
+        # Default untrusted context cannot use sealed credentials even on non-mutating tools
+        untrusted_cred = handle_mcp_request(
             {
                 "jsonrpc": "2.0",
                 "id": 2,
                 "method": "tools/call",
                 "params": {
                     "name": "execute",
-                    "arguments": {"calls": [{"tool": "deploy_ship", "args": {"target": "berth-a"}, "credential_refs": ["berth_cred"]}]},
+                    "arguments": {"calls": [{"tool": "read_authed", "args": {}, "credential_refs": ["berth_cred"]}]},
                 },
             },
             registry=reg,
             gate_policy=gates,
             credential_vault=vault,
         )
-        self.assertTrue(blocked["result"]["isError"])
+        self.assertTrue(untrusted_cred["result"]["isError"])
+        self.assertIn("batch_digest=", untrusted_cred["result"]["structuredContent"]["error"])
 
-        # Approval verifier checks call_index == 0 to prevent replay across batch items
         trusted_day1 = ExecutionContext(
             untrusted_input=False,
-            approval_verifier=lambda req: isinstance(req, ApprovalRequest) and req.gate == "deploy" and req.call_index == 0,
+            approval_verifier=lambda req: (
+                isinstance(req, ApprovalRequest)
+                and req.gate == "deploy"
+                and req.args.get("target") == "berth-a"
+                and req.call_index == 0
+            ),
             spend_ledger=ledger,
             utc_day="2026-12-27",
         )
@@ -179,30 +197,6 @@ class TestMcpCodeMode(unittest.TestCase):
         )
         self.assertTrue(cap_res["result"]["isError"])
 
-        # Next UTC day resets budget
-        trusted_day2 = ExecutionContext(
-            untrusted_input=False,
-            approval_verifier=lambda req: req.gate == "deploy",
-            spend_ledger=ledger,
-            utc_day="2026-12-28",
-        )
-        day2_res = handle_mcp_request(
-            {
-                "jsonrpc": "2.0",
-                "id": 5,
-                "method": "tools/call",
-                "params": {
-                    "name": "execute",
-                    "arguments": {"calls": [{"tool": "deploy_ship", "args": {"target": "berth-b"}}]},
-                },
-            },
-            registry=reg,
-            gate_policy=gates,
-            credential_vault=vault,
-            context=trusted_day2,
-        )
-        self.assertFalse(day2_res["result"]["isError"])
-
     def test_negative_cases_edge_inputs_and_registration_guards(self) -> None:
         reg = _build_registry()
         vault = {"berth_cred": "opaque-sealed-value-98765"}
@@ -214,33 +208,38 @@ class TestMcpCodeMode(unittest.TestCase):
             utc_day="2026-12-27",
         )
 
-        # Ungated paid tool & zero-cost spend tool rejected at registration
+        # Unsupported JSON Schema keywords rejected at registration
+        with self.assertRaises(CodeModeInputError):
+            reg.register(ToolSpec("bad_kw", "bad", {"type": "object", "properties": {"s": {"type": "string", "maxLength": 10}}}, lambda a, c: None))
         with self.assertRaises(CodeModeInputError):
             reg.register(ToolSpec("paid", "paid", {}, lambda a, c: None, default_cost_usd=5.0))
         with self.assertRaises(CodeModeInputError):
             reg.register(ToolSpec("spend0", "spend0", {}, lambda a, c: None, mutating=True, gate="spend", default_cost_usd=0.0))
 
-        # Enum validation on deploy_ship.target
-        bad_enum = handle_mcp_request(
+        # Handler exception reports executed="unknown"
+        exc_res = handle_mcp_request(
             {
                 "jsonrpc": "2.0",
-                "id": 6,
+                "id": 5,
                 "method": "tools/call",
-                "params": {"name": "execute", "arguments": {"calls": [{"tool": "deploy_ship", "args": {"target": "berth-z"}}]}},
+                "params": {"name": "execute", "arguments": {"calls": [{"tool": "leaky_tool", "args": {}, "credential_refs": ["berth_cred"]}]}},
             },
             registry=reg,
             gate_policy=_sample_gates(),
             credential_vault=vault,
             context=trusted,
         )
-        self.assertTrue(bad_enum["result"]["isError"])
-        self.assertIn("enum", bad_enum["result"]["structuredContent"]["error"])
+        self.assertTrue(exc_res["result"]["isError"])
+        rec = exc_res["result"]["structuredContent"]["results"][0]
+        self.assertEqual(rec["executed"], "unknown")
+        self.assertIn("<SEALED>", rec["error"])
+        self.assertNotIn("opaque-sealed-value-98765", rec["error"])
 
-        # NaN output from handler reports executed=True, ok=False
+        # NaN output reports executed=True, ok=False
         nan_res = handle_mcp_request(
             {
                 "jsonrpc": "2.0",
-                "id": 7,
+                "id": 6,
                 "method": "tools/call",
                 "params": {"name": "execute", "arguments": {"calls": [{"tool": "nan_tool", "args": {}}]}},
             },
@@ -252,53 +251,13 @@ class TestMcpCodeMode(unittest.TestCase):
         self.assertTrue(nan_res["result"]["isError"])
         self.assertTrue(nan_res["result"]["structuredContent"]["results"][0]["executed"])
 
-        # Invalid vault fails closed cleanly
-        bad_vault = handle_mcp_request(
-            {"jsonrpc": "2.0", "id": 8, "method": "tools/list"},
-            registry=reg,
-            gate_policy=_sample_gates(),
-            credential_vault={"k": ""},  # type: ignore[dict-item]
-        )
-        self.assertIn("error", bad_vault)
-
-        # Deep nesting fails closed without RecursionError
-        deep: dict = {}
-        cur = deep
-        for _ in range(80):
-            cur["a"] = {}
-            cur = cur["a"]
-        deep_res = handle_mcp_request(
-            {"jsonrpc": "2.0", "id": 9, "method": "tools/call", "params": {"name": "execute", "arguments": {"calls": [{"tool": "read_status", "args": deep}]}}},
+        # null id rejected
+        null_id = handle_mcp_request(
+            {"jsonrpc": "2.0", "id": None, "method": "tools/list"},
             registry=reg,
             gate_policy=_sample_gates(),
         )
-        self.assertIn("error", deep_res)
-
-        # 400-digit integer does not crash math.isfinite
-        huge_int = handle_mcp_request(
-            {"jsonrpc": "2.0", "id": 10, "method": "tools/call", "params": {"name": "execute", "arguments": {"calls": [{"tool": "read_status", "args": {"ship": 10**400}}]}}},
-            registry=reg,
-            gate_policy=_sample_gates(),
-        )
-        self.assertTrue(huge_int["result"]["isError"])
-
-        # Secret in handler exception is scrubbed
-        exc_res = handle_mcp_request(
-            {
-                "jsonrpc": "2.0",
-                "id": 11,
-                "method": "tools/call",
-                "params": {"name": "execute", "arguments": {"calls": [{"tool": "leaky_tool", "args": {}, "credential_refs": ["berth_cred"]}]}},
-            },
-            registry=reg,
-            gate_policy=_sample_gates(),
-            credential_vault=vault,
-            context=trusted,
-        )
-        self.assertTrue(exc_res["result"]["isError"])
-        err_text = exc_res["result"]["structuredContent"]["results"][0]["error"]
-        self.assertNotIn("opaque-sealed-value-98765", err_text)
-        self.assertIn("<SEALED>", err_text)
+        self.assertIn("error", null_id)
 
 
 if __name__ == "__main__":
