@@ -10,6 +10,7 @@ from typing import Any
 
 from .config import load_config
 from .logbook import Logbook
+from .nautical_chart import build_nautical_chart
 from .projection import build_projection, radar_records, wake_course
 
 UI_DIR = Path(__file__).resolve().parent / "bridge_ui"
@@ -98,6 +99,11 @@ def serve_bridge(
                 self.send_header("Content-Type", "application/json; charset=utf-8")
                 self.end_headers()
                 return
+            if path == "/api/bridge/chart.geojson":
+                self.send_response(200)
+                self.send_header("Content-Type", "application/geo+json; charset=utf-8")
+                self.end_headers()
+                return
             rel = "index.html" if path in {"/", ""} else path.lstrip("/")
             target = (UI_DIR / rel).resolve()
             if UI_DIR in target.parents and target.is_file():
@@ -114,6 +120,11 @@ def serve_bridge(
             if path == "/api/bridge":
                 snap = collect_bridge_snapshot(resolved_root, config_path)
                 self._send(200, json.dumps(snap, indent=2).encode("utf-8"), "application/json; charset=utf-8")
+                return
+            if path == "/api/bridge/chart.geojson":
+                snap = collect_bridge_snapshot(resolved_root, config_path)
+                chart = build_nautical_chart(snap)
+                self._send(200, json.dumps(chart, indent=2).encode("utf-8"), "application/geo+json; charset=utf-8")
                 return
             rel = "index.html" if path in {"/", ""} else path.lstrip("/")
             target = (UI_DIR / rel).resolve()
