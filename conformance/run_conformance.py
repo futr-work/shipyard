@@ -222,7 +222,7 @@ def validate_document(kind, data, spec=None):
             else:
                 if tool_surface.get("mode") == "code_mode":
                     tools = tool_surface.get("tools")
-                    if not isinstance(tools, list) or any(not isinstance(t, str) for t in tools) or set(tools) != {"search", "execute"}:
+                    if not isinstance(tools, list) or len(tools) != 2 or any(not isinstance(t, str) for t in tools) or set(tools) != {"search", "execute"}:
                         errors.append("pack: code_mode requires tools ['search', 'execute']")
                 if tool_surface.get("sealed_credentials") is not True:
                     errors.append("pack: tool_surface.sealed_credentials must be true")

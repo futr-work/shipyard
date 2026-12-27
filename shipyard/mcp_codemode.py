@@ -16,11 +16,14 @@ from typing import Any, Callable, Protocol
 from .gates import finite_non_negative
 
 MCP_PROTOCOL_VERSION = "2026-07-28"
+MCP_VERSION_META_KEY = "io.modelcontextprotocol/protocolVersion"
 DEFAULT_MAX_SURFACE_TOKENS = 1000
 MAX_JSON_DEPTH = 64
+MIN_SECRET_LENGTH = 16
 VALID_HUMAN_GATES = ("spend", "deploy", "external_send")
 SUPPORTED_SCHEMA_KEYWORDS = frozenset({
     "type",
+    "description",
     "const",
     "enum",
     "minLength",
@@ -129,6 +132,13 @@ def _validate_supported_schema(schema: Any, where: str = "parameters", depth: in
         raise CodeModeInputError(f"{where}: unsupported schema keywords: {', '.join(sorted(unsupported))}")
     if "additionalProperties" in schema and not isinstance(schema["additionalProperties"], bool):
         raise CodeModeInputError(f"{where}: schema-valued additionalProperties is not supported")
+    if "pattern" in schema:
+        if not isinstance(schema["pattern"], str):
+            raise CodeModeInputError(f"{where}: pattern must be a string")
+        try:
+            re.compile(schema["pattern"])
+        except re.error as exc:
+            raise CodeModeInputError(f"{where}: invalid regex pattern: {exc}") from exc
     if "items" in schema:
         _validate_supported_schema(schema["items"], f"{where}.items", depth + 1)
     if "properties" in schema:
@@ -150,6 +160,8 @@ class ToolRegistry:
             raise CodeModeInputError("tool name must be non-empty")
         if spec.name in self._tools:
             raise CodeModeInputError(f"duplicate tool registration: {spec.name}")
+        if inspect.iscoroutinefunction(spec.handler):
+            raise CodeModeInputError(f"async handler is not supported for tool '{spec.name}'")
         _validate_supported_schema(spec.parameters, f"{spec.name}.parameters")
         if spec.gate is not None and spec.gate not in VALID_HUMAN_GATES:
             raise CodeModeInputError(f"unknown gate category: {spec.gate}")
@@ -161,7 +173,17 @@ class ToolRegistry:
             raise CodeModeInputError(f"costed tool '{spec.name}' must declare a gate")
         if spec.gate == "spend" and spec.default_cost_usd <= 0:
             raise CodeModeInputError(f"spend-gated tool '{spec.name}' must declare positive default_cost_usd")
-        self._tools[spec.name] = spec
+        stored = ToolSpec(
+            name=spec.name,
+            description=spec.description,
+            parameters=copy.deepcopy(spec.parameters),
+            handler=spec.handler,
+            mutating=spec.mutating,
+            gate=spec.gate,
+            default_cost_usd=spec.default_cost_usd,
+            allowed_credentials=spec.allowed_credentials,
+        )
+        self._tools[spec.name] = stored
 
     def get(self, name: str) -> ToolSpec | None:
         return self._tools.get(name)
@@ -179,7 +201,7 @@ class ToolRegistry:
                 matches.append({
                     "name": spec.name,
                     "description": spec.description,
-                    "parameters": spec.parameters,
+                    "parameters": copy.deepcopy(spec.parameters),
                     "mutating": spec.mutating,
                     "gate": spec.gate,
                 })
@@ -207,8 +229,10 @@ def _validate_vault(vault: dict[str, str] | None) -> dict[str, str]:
         raise GateDeniedError("sealed credential vault must be an object")
     clean: dict[str, str] = {}
     for k, v in vault.items():
-        if not isinstance(k, str) or not k or not isinstance(v, str) or len(v) < 4:
-            raise GateDeniedError("sealed credential vault entries must be non-empty keys with >=4 char secrets")
+        if not isinstance(k, str) or not k or not isinstance(v, str) or len(v) < MIN_SECRET_LENGTH:
+            raise GateDeniedError(
+                f"sealed credential vault entries must be non-empty keys with >={MIN_SECRET_LENGTH} char secrets"
+            )
         clean[k] = v
     return clean
 
@@ -290,7 +314,7 @@ def _validate_against_schema(value: Any, schema: dict[str, Any], where: str = "a
     if isinstance(value, str):
         if len(value) < schema.get("minLength", 0):
             raise CodeModeInputError(f"{where}: string too short")
-        if "pattern" in schema and not re.fullmatch(schema["pattern"], value):
+        if "pattern" in schema and not re.search(schema["pattern"], value):
             raise CodeModeInputError(f"{where}: pattern mismatch")
 
     if _is_finite_number(value):
@@ -316,43 +340,69 @@ def _validate_against_schema(value: Any, schema: dict[str, Any], where: str = "a
         if schema.get("additionalProperties") is False:
             unknown = [k for k in value if k not in props]
             if unknown:
-                raise CodeModeInputError(f"{where}: unknown fields {', '.join(unknown)}")
+                raise CodeModeInputError(f"{where}: unknown fields")
         for key, child_schema in props.items():
             if key in value and isinstance(child_schema, dict):
                 _validate_against_schema(value[key], child_schema, f"{where}.{key}", depth + 1)
 
 
+def _required_gates(spec: ToolSpec) -> list[str]:
+    gates: list[str] = []
+    if spec.gate is not None:
+        gates.append(spec.gate)
+    if spec.default_cost_usd > 0 and "spend" not in gates:
+        gates.append("spend")
+    return gates
+
+
 def check_gates(
     spec: ToolSpec,
-    approval_req: ApprovalRequest,
+    args: dict[str, Any],
     *,
+    args_sha256: str,
+    call_index: int,
+    batch_digest: str,
+    credential_refs: tuple[str, ...],
     gate_policy: dict[str, Any],
     context: ExecutionContext,
-) -> None:
+) -> list[str]:
     """Enforce gates.v1 as a non-bypassable fail-closed mutation boundary."""
     if not isinstance(gate_policy, dict) or gate_policy.get("untrusted_input_airgap") is not True:
         raise GateDeniedError("gates.v1: untrusted_input_airgap must be true")
     if context.untrusted_input is not False and (
-        spec.mutating or spec.gate is not None or spec.default_cost_usd > 0 or bool(approval_req.credential_refs)
+        spec.mutating or spec.gate is not None or spec.default_cost_usd > 0 or bool(credential_refs)
     ):
         raise GateDeniedError(
-            f"gates.v1: untrusted input cannot trigger mutating/gated/credentialed tool '{spec.name}' (batch_digest={approval_req.batch_digest})"
+            f"gates.v1: untrusted input cannot trigger mutating/gated/credentialed call (batch_digest={batch_digest})"
         )
 
     human_gates = gate_policy.get("human_gates")
     if not isinstance(human_gates, dict):
         raise GateDeniedError("gates.v1: human_gates missing")
-    if spec.gate is not None:
-        if spec.gate not in human_gates:
-            raise GateDeniedError(f"gates.v1: missing human_gates.{spec.gate}")
-        gate_flag = human_gates[spec.gate]
+
+    req_gates = _required_gates(spec)
+    for gate_name in req_gates:
+        if gate_name not in human_gates:
+            raise GateDeniedError(f"gates.v1: missing human_gates.{gate_name}")
+        gate_flag = human_gates[gate_name]
         if not isinstance(gate_flag, bool):
-            raise GateDeniedError(f"gates.v1: human_gates.{spec.gate} must be boolean")
+            raise GateDeniedError(f"gates.v1: human_gates.{gate_name} must be boolean")
         if gate_flag is True:
+            approval_req = ApprovalRequest(
+                gate=gate_name,
+                tool_name=spec.name,
+                args=copy.deepcopy(args),
+                args_sha256=args_sha256,
+                call_index=call_index,
+                batch_digest=batch_digest,
+                cost_usd=spec.default_cost_usd,
+                credential_refs=credential_refs,
+            )
             if context.approval_verifier is None or context.approval_verifier(approval_req) is not True:
                 raise GateDeniedError(
-                    f"gates.v1: human gate '{spec.gate}' requires server-verified approval (batch_digest={approval_req.batch_digest})"
+                    f"gates.v1: human gate '{gate_name}' requires server-verified approval (batch_digest={batch_digest})"
                 )
+    return req_gates
 
 
 def execute_codemode(
@@ -392,33 +442,30 @@ def execute_codemode(
 
         spec = registry.get(tool_name)
         if spec is None:
-            raise CodeModeInputError(f"unknown tool: {tool_name}")
+            raise CodeModeInputError(f"unknown tool at calls[{index}]")
         _validate_against_schema(args, spec.parameters, f"calls[{index}].args")
 
         cred_refs = call.get("credential_refs", [])
         sealed_slice: dict[str, str] = {}
         for ref in cred_refs:
             if ref not in spec.allowed_credentials:
-                raise GateDeniedError(f"tool '{spec.name}' is not permitted to access credential '{ref}'")
+                raise GateDeniedError(f"calls[{index}]: tool is not permitted to access credential '{ref}'")
             if ref not in vault:
-                raise GateDeniedError(f"sealed credential '{ref}' not available")
+                raise GateDeniedError(f"calls[{index}]: sealed credential '{ref}' not available")
             sealed_slice[ref] = vault[ref]
 
         args_digest = hashlib.sha256(json.dumps(args, sort_keys=True, allow_nan=False).encode("utf-8")).hexdigest()
-        approval_req = ApprovalRequest(
-            gate=spec.gate or "",
-            tool_name=spec.name,
-            args=copy.deepcopy(args),
+        checked = check_gates(
+            spec,
+            args,
             args_sha256=args_digest,
             call_index=index,
             batch_digest=batch_digest,
-            cost_usd=spec.default_cost_usd,
             credential_refs=tuple(cred_refs),
+            gate_policy=gate_policy,
+            context=ctx,
         )
-        check_gates(spec, approval_req, gate_policy=gate_policy, context=ctx)
-        if spec.gate is not None:
-            gates_checked.append(spec.gate)
-
+        gates_checked.extend(checked)
         total_batch_cost += spec.default_cost_usd
         prepared.append((spec, args, sealed_slice))
 
@@ -436,13 +483,35 @@ def execute_codemode(
         try:
             raw_result = spec.handler(args, sealed_slice)
         except Exception as exc:
+            try:
+                err_msg = _scrub_secrets(str(exc), sealed_slice)
+            except Exception:
+                err_msg = "handler failed"
             results.append({
                 "tool": spec.name,
                 "attempted": True,
                 "executed": "unknown",
                 "completed": False,
                 "ok": False,
-                "error": _scrub_secrets(str(exc), vault),
+                "error": err_msg,
+            })
+            return {
+                "ok": False,
+                "batch_digest": batch_digest,
+                "sealed_credentials": True,
+                "gates_checked": gates_checked,
+                "results": results,
+            }
+        if inspect.isawaitable(raw_result):
+            if hasattr(raw_result, "close"):
+                raw_result.close()
+            results.append({
+                "tool": spec.name,
+                "attempted": True,
+                "executed": False,
+                "completed": False,
+                "ok": False,
+                "error": "async handler output is not supported",
             })
             return {
                 "ok": False,
@@ -452,7 +521,7 @@ def execute_codemode(
                 "results": results,
             }
         try:
-            scrubbed = _scrub_secrets(raw_result, vault)
+            scrubbed = _scrub_secrets(raw_result, sealed_slice)
             json.dumps(scrubbed, allow_nan=False)
         except Exception:
             results.append({
@@ -532,8 +601,11 @@ def codemode_tool_definitions() -> list[dict[str, Any]]:
     ]
 
 
-def _jsonrpc_error(req_id: Any, code: int, message: str) -> dict[str, Any]:
-    return {"jsonrpc": "2.0", "id": req_id, "error": {"code": code, "message": message}}
+def _jsonrpc_error(req_id: Any, code: int, message: str, *, data: Any = None) -> dict[str, Any]:
+    err: dict[str, Any] = {"code": code, "message": message}
+    if data is not None:
+        err["data"] = data
+    return {"jsonrpc": "2.0", "id": req_id, "error": err}
 
 
 def _tool_result(payload: Any, *, is_error: bool) -> dict[str, Any]:
@@ -594,14 +666,6 @@ def handle_mcp_request(
         else:
             params = {}
 
-        meta = params.get("_meta")
-        if meta is not None:
-            if not isinstance(meta, dict):
-                return _jsonrpc_error(req_id, -32602, "Invalid _meta")
-            req_ver = meta.get("io.modelcontextprotocol/protocolVersion", meta.get("protocolVersion"))
-            if req_ver is not None and req_ver != MCP_PROTOCOL_VERSION:
-                return _jsonrpc_error(req_id, -32602, f"Unsupported protocolVersion: {req_ver}")
-
         if method == "server/discover":
             return {
                 "jsonrpc": "2.0",
@@ -614,6 +678,16 @@ def handle_mcp_request(
                     "tools": codemode_tool_definitions(),
                 },
             }
+
+        meta = params.get("_meta")
+        if not isinstance(meta, dict) or meta.get(MCP_VERSION_META_KEY) != MCP_PROTOCOL_VERSION:
+            return _jsonrpc_error(
+                req_id,
+                -32602,
+                f"Missing or unsupported {MCP_VERSION_META_KEY}",
+                data={"supportedVersions": [MCP_PROTOCOL_VERSION]},
+            )
+
         if method == "tools/list":
             return {
                 "jsonrpc": "2.0",
@@ -654,7 +728,7 @@ def handle_mcp_request(
                 return {
                     "jsonrpc": "2.0",
                     "id": req_id,
-                    "result": _tool_result({"error": _scrub_secrets(str(exc), validated_vault)}, is_error=True),
+                    "result": _tool_result({"error": str(exc)}, is_error=True),
                 }
 
         return _jsonrpc_error(req_id, -32601, f"Method not found: {method}")
