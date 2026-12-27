@@ -58,9 +58,13 @@ def _build_registry(calls_log: list[str] | None = None) -> ToolRegistry:
         name="read_authed",
         description="Read with sealed credential",
         parameters={"type": "object", "properties": {}, "additionalProperties": False},
-        handler=lambda args, creds: {"b64": base64.b64encode(creds["berth_cred"].encode()).decode()},
+        handler=lambda args, creds: {
+            "b64": base64.b64encode(creds["berth_cred"].encode()).decode(),
+            "unpadded": base64.b64encode(creds["berth_cred"].encode()).decode().rstrip("="),
+        },
         mutating=False,
         allowed_credentials=("berth_cred",),
+        required_credentials=("berth_cred",),
     ))
 
     def _deploy(args: dict, creds: dict) -> dict:
@@ -384,8 +388,24 @@ class TestMcpCodeMode(unittest.TestCase):
         self.assertFalse(b64_res["result"]["isError"])
         out_str = json.dumps(b64_res["result"]["structuredContent"])
         self.assertNotIn(TEST_SECRET, out_str)
-        self.assertNotIn(base64.b64encode(TEST_SECRET.encode()).decode(), out_str)
+        self.assertNotIn(base64.b64encode(TEST_SECRET.encode()).decode().rstrip("="), out_str)
         self.assertIn("<SEALED>", out_str)
+
+        # Missing required credential rejected before approval/spend
+        missing_cred = handle_mcp_request(
+            {
+                "jsonrpc": "2.0",
+                "id": 9,
+                "method": "tools/call",
+                "params": {"_meta": VALID_META, "name": "execute", "arguments": {"calls": [{"tool": "read_authed", "args": {}}]}},
+            },
+            registry=reg,
+            gate_policy=_sample_gates(),
+            credential_vault=vault,
+            context=ctx,
+        )
+        self.assertTrue(missing_cred["result"]["isError"])
+        self.assertIn("missing required credential_refs", missing_cred["result"]["structuredContent"]["error"])
 
 
 if __name__ == "__main__":

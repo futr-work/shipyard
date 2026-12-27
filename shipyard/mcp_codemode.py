@@ -105,6 +105,7 @@ class ToolSpec:
     gate: str | None = None
     default_cost_usd: float = 0.0
     allowed_credentials: tuple[str, ...] = ()
+    required_credentials: tuple[str, ...] = ()
 
 
 @dataclass
@@ -263,6 +264,12 @@ class ToolRegistry:
             not isinstance(c, str) or not c.strip() for c in spec.allowed_credentials
         ):
             raise CodeModeInputError(f"allowed_credentials for '{spec.name}' must be a tuple of non-empty strings")
+        if not isinstance(spec.required_credentials, tuple) or any(
+            not isinstance(c, str) or not c.strip() for c in spec.required_credentials
+        ):
+            raise CodeModeInputError(f"required_credentials for '{spec.name}' must be a tuple of non-empty strings")
+        if not set(spec.required_credentials).issubset(set(spec.allowed_credentials)):
+            raise CodeModeInputError(f"required_credentials for '{spec.name}' must be a subset of allowed_credentials")
         _validate_supported_schema(spec.parameters, f"{spec.name}.parameters")
         if spec.gate is not None and spec.gate not in VALID_HUMAN_GATES:
             raise CodeModeInputError(f"unknown gate category: {spec.gate}")
@@ -283,6 +290,7 @@ class ToolRegistry:
             gate=spec.gate,
             default_cost_usd=spec.default_cost_usd,
             allowed_credentials=spec.allowed_credentials,
+            required_credentials=spec.required_credentials,
         )
         self._tools[spec.name] = stored
 
@@ -305,6 +313,9 @@ class ToolRegistry:
                     "parameters": copy.deepcopy(spec.parameters),
                     "mutating": spec.mutating,
                     "gate": spec.gate,
+                    "default_cost_usd": spec.default_cost_usd,
+                    "allowed_credentials": list(spec.allowed_credentials),
+                    "required_credentials": list(spec.required_credentials),
                 })
             if len(matches) >= limit:
                 break
@@ -341,11 +352,21 @@ def _validate_vault(vault: dict[str, str] | None) -> dict[str, str]:
 def _secret_variants(vault: dict[str, str]) -> list[str]:
     variants: set[str] = set()
     for secret in vault.values():
-        variants.add(secret)
-        variants.add(json.dumps(secret)[1:-1])
-        variants.add(repr(secret)[1:-1])
-        variants.add(base64.b64encode(secret.encode("utf-8")).decode("ascii"))
-        variants.add(urllib.parse.quote(secret, safe=""))
+        raw_bytes = secret.encode("utf-8")
+        b64_std = base64.b64encode(raw_bytes).decode("ascii")
+        b64_url = base64.urlsafe_b64encode(raw_bytes).decode("ascii")
+        variants.update({
+            secret,
+            json.dumps(secret)[1:-1],
+            repr(secret)[1:-1],
+            b64_std,
+            b64_std.rstrip("="),
+            b64_url,
+            b64_url.rstrip("="),
+            raw_bytes.hex(),
+            urllib.parse.quote(secret, safe=""),
+            urllib.parse.quote_plus(secret),
+        })
     return sorted((v for v in variants if v), key=len, reverse=True)
 
 
@@ -524,6 +545,9 @@ def execute_codemode(
         _validate_against_schema(args, spec.parameters, f"calls[{index}].args")
 
         cred_refs = tuple(call.get("credential_refs", []))
+        missing_creds = [r for r in spec.required_credentials if r not in cred_refs]
+        if missing_creds:
+            raise CodeModeInputError(f"calls[{index}]: missing required credential_refs: {', '.join(missing_creds)}")
         is_privileged = spec.mutating or spec.gate is not None or spec.default_cost_usd > 0 or bool(cred_refs)
         if is_privileged:
             if ctx.untrusted_input is not False:
@@ -623,7 +647,6 @@ def execute_codemode(
 
     # Pass 2: Execute authorized calls; release cost of unattempted steps on early stop.
     results: list[dict[str, Any]] = []
-    batch_secrets = {k: v for _, _, slice_d, _, _ in prepared for k, v in slice_d.items()}
     spend_release_failed = False
 
     def _finish_receipt(ok: bool) -> dict[str, Any]:
@@ -631,7 +654,7 @@ def execute_codemode(
             "ok": ok,
             "request_id": request_id,
             "batch_digest": batch_digest,
-            "secret_redaction_applied": True,
+            "redaction": "best_effort",
             "gates_checked": gates_checked,
             "results": results,
         }
@@ -714,7 +737,7 @@ def execute_codemode(
             _skip_remaining(idx + 1)
             return _finish_receipt(ok=False)
         try:
-            scrubbed = _scrub_secrets(raw_result, batch_secrets)
+            scrubbed = _scrub_secrets(raw_result, vault)
             json.dumps(scrubbed, allow_nan=False)
         except Exception:
             results.append({
