@@ -214,6 +214,20 @@ def validate_document(kind, data, spec=None):
                 operations = surface["operations"]
                 valid_operations = ("commit", "search", "proactive", "stats")
                 if not isinstance(operations, list) or not operations or any(operation not in valid_operations for operation in operations): errors.append("memory: invalid surface operations")
+    elif kind == "pack":
+        tool_surface = data.get("tool_surface")
+        if tool_surface is not None:
+            if not isinstance(tool_surface, dict):
+                errors.append("pack: tool_surface must be an object")
+            else:
+                if tool_surface.get("mode") == "code_mode":
+                    tools = tool_surface.get("tools")
+                    if not isinstance(tools, list) or len(tools) != 2 or any(not isinstance(t, str) for t in tools) or set(tools) != {"search", "execute"}:
+                        errors.append("pack: code_mode requires tools ['search', 'execute']")
+                if tool_surface.get("sealed_credentials") is not True:
+                    errors.append("pack: tool_surface.sealed_credentials must be true")
+                if tool_surface.get("gates_enforced") is not True:
+                    errors.append("pack: tool_surface.gates_enforced must be true")
     elif kind == "radar":
         if data.get("untrusted_data") is not True: errors.append("radar: untrusted_data must be true")
         for field in ("score", "multiplier"):
