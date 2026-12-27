@@ -62,18 +62,26 @@ class CodeModeInputError(ValueError):
 
 
 class SpendLedgerProtocol(Protocol):
-    """Interface for durable atomic daily spend reservation."""
+    """Interface for durable atomic daily spend reservation and release."""
 
     def reserve(self, day: str, amount_usd: float, *, max_daily_cost_usd: float) -> float: ...
+    def release(self, day: str, amount_usd: float) -> None: ...
+
+
+class IdempotencyStoreProtocol(Protocol):
+    """Interface for atomic principal-scoped idempotency tracking."""
+
+    def begin(self, principal: str, key: str, batch_digest: str) -> tuple[str, dict[str, Any] | None]: ...
+    def complete(self, principal: str, key: str, receipt: dict[str, Any]) -> None: ...
 
 
 @dataclass(frozen=True)
 class ApprovalRequest:
-    """Immutable approval request bound to request_id, batch_digest, call_index, principal, and args."""
+    """Immutable approval request bound to principal, batch_digest, idempotency_key, and args."""
 
-    request_id: str
     principal: str
     expires_at: str | None
+    idempotency_key: str | None
     gate: str
     tool_name: str
     args: dict[str, Any]
@@ -118,6 +126,41 @@ class InMemorySpendLedger:
             self._spent_by_day[day] = projected
             return projected
 
+    def release(self, day: str, amount_usd: float) -> None:
+        if not finite_non_negative(amount_usd):
+            return
+        with self._lock:
+            current = self._spent_by_day.get(day, 0.0)
+            self._spent_by_day[day] = max(0.0, current - amount_usd)
+
+
+@dataclass
+class InMemoryIdempotencyStore:
+    """Test/local atomic principal-scoped idempotency store (not for multi-worker prod)."""
+
+    _entries: dict[tuple[str, str], tuple[str, str, dict[str, Any] | None]] = field(default_factory=dict)
+    _lock: threading.Lock = field(default_factory=threading.Lock, repr=False)
+
+    def begin(self, principal: str, key: str, batch_digest: str) -> tuple[str, dict[str, Any] | None]:
+        with self._lock:
+            entry = self._entries.get((principal, key))
+            if entry is None:
+                self._entries[(principal, key)] = ("in_progress", batch_digest, None)
+                return ("new", None)
+            status, stored_digest, receipt = entry
+            if stored_digest != batch_digest:
+                raise CodeModeInputError("idempotency_key reused with different calls payload")
+            if status == "in_progress":
+                raise CodeModeInputError("request with this idempotency_key is already in progress")
+            return ("completed", copy.deepcopy(receipt))
+
+    def complete(self, principal: str, key: str, receipt: dict[str, Any]) -> None:
+        with self._lock:
+            entry = self._entries.get((principal, key))
+            if entry is not None:
+                _, stored_digest, _ = entry
+                self._entries[(principal, key)] = ("completed", stored_digest, copy.deepcopy(receipt))
+
 
 @dataclass(frozen=True)
 class ExecutionContext:
@@ -128,7 +171,7 @@ class ExecutionContext:
     expires_at: str | None = None
     approval_verifier: Callable[[ApprovalRequest], bool] | None = None
     spend_ledger: SpendLedgerProtocol | None = None
-    idempotency_cache: dict[str, tuple[str, dict[str, Any]]] | None = None
+    idempotency_store: IdempotencyStoreProtocol | None = None
     utc_day: str | None = None
 
 
@@ -149,7 +192,7 @@ def _parse_utc_expiry(expires_at: str | None) -> datetime:
 
 def _check_context_not_expired(context: ExecutionContext) -> None:
     if not isinstance(context.principal, str) or not context.principal.strip() or context.principal.strip() == "anonymous":
-        raise GateDeniedError("gates.v1: gated execution requires an authenticated non-anonymous principal")
+        raise GateDeniedError("gates.v1: privileged execution requires an authenticated non-anonymous principal")
     exp = _parse_utc_expiry(context.expires_at)
     if exp <= datetime.now(timezone.utc):
         raise GateDeniedError("gates.v1: approval context has expired")
@@ -165,6 +208,12 @@ def _validate_supported_schema(schema: Any, where: str = "parameters", depth: in
         raise CodeModeInputError(f"{where}: unsupported schema keywords: {', '.join(sorted(unsupported))}")
     if "additionalProperties" in schema and not isinstance(schema["additionalProperties"], bool):
         raise CodeModeInputError(f"{where}: schema-valued additionalProperties is not supported")
+    if "required" in schema and (
+        not isinstance(schema["required"], list) or any(not isinstance(r, str) for r in schema["required"])
+    ):
+        raise CodeModeInputError(f"{where}: required must be a list of strings")
+    if "enum" in schema and (not isinstance(schema["enum"], list) or not schema["enum"]):
+        raise CodeModeInputError(f"{where}: enum must be a non-empty list")
     for int_kw in ("minLength", "maxLength", "minItems", "maxItems"):
         if int_kw in schema and (isinstance(schema[int_kw], bool) or not isinstance(schema[int_kw], int) or schema[int_kw] < 0):
             raise CodeModeInputError(f"{where}: {int_kw} must be a non-negative integer")
@@ -423,7 +472,7 @@ def execute_codemode(
     context: ExecutionContext | None = None,
     idempotency_key: str | None = None,
 ) -> dict[str, Any]:
-    """Two-pass Code Mode execution: validate & reserve, verify approvals, then execute."""
+    """Two-pass Code Mode execution: authorize, reserve, verify, then execute."""
     if not isinstance(calls, list) or not calls or len(calls) > 20:
         raise CodeModeInputError("calls must be a non-empty list of at most 20 steps")
     if _has_non_finite(calls):
@@ -434,16 +483,6 @@ def execute_codemode(
     batch_digest = hashlib.sha256(canonical_calls_json.encode("utf-8")).hexdigest()
     ctx = context if context is not None else ExecutionContext(untrusted_input=True)
 
-    if idempotency_key is not None and ctx.idempotency_cache is not None and idempotency_key in ctx.idempotency_cache:
-        cached_digest, cached_receipt = ctx.idempotency_cache[idempotency_key]
-        if cached_digest != batch_digest:
-            raise CodeModeInputError("idempotency_key reused with different calls payload")
-        return copy.deepcopy(cached_receipt)
-
-    request_id = uuid.uuid4().hex
-    vault = _validate_vault(credential_vault)
-    day = ctx.utc_day or datetime.now(timezone.utc).date().isoformat()
-
     if not isinstance(gate_policy, dict) or gate_policy.get("untrusted_input_airgap") is not True:
         raise GateDeniedError("gates.v1: untrusted_input_airgap must be true")
     human_gates = gate_policy.get("human_gates")
@@ -453,9 +492,13 @@ def execute_codemode(
     if not finite_non_negative(max_daily):
         raise GateDeniedError("gates.v1: max_daily_cost_usd must be finite and non-negative")
 
+    vault = _validate_vault(credential_vault)
+    day = ctx.utc_day or datetime.now(timezone.utc).date().isoformat()
+    request_id = uuid.uuid4().hex
+
     # Phase 1a: Validate all calls, schemas, credential allowlists, airgap, and policy gates.
-    prepared: list[tuple[ToolSpec, dict[str, Any], dict[str, str], list[ApprovalRequest]]] = []
-    gates_checked: list[str] = []
+    prepared: list[tuple[ToolSpec, dict[str, Any], dict[str, str], list[ApprovalRequest], bool]] = []
+    gates_checked: list[dict[str, str]] = []
     total_batch_cost = 0.0
     call_item_schema = codemode_tool_definitions()[1]["inputSchema"]["properties"]["calls"]["items"]
 
@@ -480,12 +523,13 @@ def execute_codemode(
                 raise GateDeniedError(f"calls[{index}]: sealed credential '{ref}' not available")
             sealed_slice[ref] = vault[ref]
 
-        if ctx.untrusted_input is not False and (
-            spec.mutating or spec.gate is not None or spec.default_cost_usd > 0 or bool(cred_refs)
-        ):
-            raise GateDeniedError(
-                f"gates.v1: untrusted input cannot trigger mutating/gated/credentialed call (batch_digest={batch_digest})"
-            )
+        is_privileged = spec.mutating or spec.gate is not None or spec.default_cost_usd > 0 or bool(cred_refs)
+        if is_privileged:
+            if ctx.untrusted_input is not False:
+                raise GateDeniedError(
+                    f"gates.v1: untrusted input cannot trigger mutating/gated/credentialed call (batch_digest={batch_digest})"
+                )
+            _check_context_not_expired(ctx)
 
         args_digest = hashlib.sha256(json.dumps(args, sort_keys=True, allow_nan=False).encode("utf-8")).hexdigest()
         approval_reqs: list[ApprovalRequest] = []
@@ -495,13 +539,12 @@ def execute_codemode(
             gate_flag = human_gates[gate_name]
             if not isinstance(gate_flag, bool):
                 raise GateDeniedError(f"gates.v1: human_gates.{gate_name} must be boolean")
-            gates_checked.append(gate_name)
+            gates_checked.append({"gate": gate_name, "status": "approved" if gate_flag else "not_required"})
             if gate_flag is True:
-                _check_context_not_expired(ctx)
                 approval_reqs.append(ApprovalRequest(
-                    request_id=request_id,
                     principal=ctx.principal,
                     expires_at=ctx.expires_at,
+                    idempotency_key=idempotency_key,
                     gate=gate_name,
                     tool_name=spec.name,
                     args=copy.deepcopy(args),
@@ -513,9 +556,18 @@ def execute_codemode(
                 ))
 
         total_batch_cost += spec.default_cost_usd
-        prepared.append((spec, copy.deepcopy(args), sealed_slice, approval_reqs))
+        prepared.append((spec, copy.deepcopy(args), sealed_slice, approval_reqs, is_privileged))
 
-    # Phase 1b: Reserve spend before consuming approvals so cap failure never burns an approval.
+    # Idempotency check AFTER airgap/principal/expiry/policy validation
+    if idempotency_key is not None:
+        if ctx.idempotency_store is None:
+            raise CodeModeInputError("idempotency_key requires server idempotency_store")
+        status, cached = ctx.idempotency_store.begin(ctx.principal, idempotency_key, batch_digest)
+        if status == "completed" and cached is not None:
+            return cached
+
+    # Phase 1b: Reserve spend; release if approval verification fails.
+    reserved_cost = 0.0
     if total_batch_cost > 0:
         if ctx.spend_ledger is None:
             raise GateDeniedError("gates.v1: spend_ledger required for non-zero cost batch")
@@ -526,20 +578,64 @@ def execute_codemode(
             raise GateDeniedError("gates.v1: async spend_ledger is not supported")
         if not finite_non_negative(reserved) or reserved < total_batch_cost or reserved > max_daily:
             raise GateDeniedError("gates.v1: spend_ledger reservation failed or out of bounds")
+        reserved_cost = total_batch_cost
 
-    # Phase 1c: Verify all required human-gate approvals.
-    for _, _, _, approval_reqs in prepared:
-        for req in approval_reqs:
-            if ctx.approval_verifier is None or ctx.approval_verifier(req) is not True:
-                raise GateDeniedError(
-                    f"gates.v1: human gate '{req.gate}' requires server-verified approval (batch_digest={batch_digest})"
-                )
+    # Phase 1c: Verify all required human-gate approvals (release spend on denial).
+    try:
+        for _, _, _, approval_reqs, _ in prepared:
+            for req in approval_reqs:
+                if ctx.approval_verifier is None or ctx.approval_verifier(req) is not True:
+                    raise GateDeniedError(
+                        f"gates.v1: human gate '{req.gate}' requires server-verified approval (batch_digest={batch_digest})"
+                    )
+    except Exception:
+        if reserved_cost > 0 and ctx.spend_ledger is not None:
+            ctx.spend_ledger.release(day, reserved_cost)
+        raise
 
-    # Pass 2: Execute authorized calls; recheck expiry before each gated call.
+    # Pass 2: Execute authorized calls; handle mid-batch expiry without losing partial receipt.
     results: list[dict[str, Any]] = []
-    for idx, (spec, args, sealed_slice, approval_reqs) in enumerate(prepared):
-        if approval_reqs:
-            _check_context_not_expired(ctx)
+    batch_secrets = {k: v for _, _, slice_d, _, _ in prepared for k, v in slice_d.items()}
+
+    def _finish_failure() -> dict[str, Any]:
+        receipt = {
+            "ok": False,
+            "request_id": request_id,
+            "batch_digest": batch_digest,
+            "secret_redaction_applied": True,
+            "gates_checked": gates_checked,
+            "results": results,
+        }
+        if idempotency_key is not None and ctx.idempotency_store is not None:
+            ctx.idempotency_store.complete(ctx.principal, idempotency_key, receipt)
+        return receipt
+
+    def _skip_remaining(start_idx: int) -> None:
+        for rem_spec, _, _, _, _ in prepared[start_idx:]:
+            results.append({
+                "tool": rem_spec.name,
+                "attempted": False,
+                "executed": False,
+                "completed": False,
+                "ok": False,
+                "error": "skipped after earlier failure",
+            })
+
+    for idx, (spec, args, sealed_slice, _, is_privileged) in enumerate(prepared):
+        if is_privileged:
+            try:
+                _check_context_not_expired(ctx)
+            except GateDeniedError:
+                results.append({
+                    "tool": spec.name,
+                    "attempted": False,
+                    "executed": False,
+                    "completed": False,
+                    "ok": False,
+                    "error": "approval context expired before step",
+                })
+                _skip_remaining(idx + 1)
+                return _finish_failure()
         try:
             raw_result = spec.handler(copy.deepcopy(args), dict(sealed_slice))
         except Exception:
@@ -551,26 +647,8 @@ def execute_codemode(
                 "ok": False,
                 "error": f"handler failed (request_id={request_id})",
             })
-            for rem_spec, _, _, _ in prepared[idx + 1:]:
-                results.append({
-                    "tool": rem_spec.name,
-                    "attempted": False,
-                    "executed": False,
-                    "completed": False,
-                    "ok": False,
-                    "error": "skipped after earlier failure",
-                })
-            receipt = {
-                "ok": False,
-                "request_id": request_id,
-                "batch_digest": batch_digest,
-                "secret_redaction_applied": True,
-                "gates_checked": gates_checked,
-                "results": results,
-            }
-            if idempotency_key is not None and ctx.idempotency_cache is not None:
-                ctx.idempotency_cache[idempotency_key] = (batch_digest, copy.deepcopy(receipt))
-            return receipt
+            _skip_remaining(idx + 1)
+            return _finish_failure()
         if inspect.isawaitable(raw_result) or inspect.isgenerator(raw_result):
             if hasattr(raw_result, "close"):
                 try:
@@ -585,28 +663,10 @@ def execute_codemode(
                 "ok": False,
                 "error": "async/generator handler output is not supported",
             })
-            for rem_spec, _, _, _ in prepared[idx + 1:]:
-                results.append({
-                    "tool": rem_spec.name,
-                    "attempted": False,
-                    "executed": False,
-                    "completed": False,
-                    "ok": False,
-                    "error": "skipped after earlier failure",
-                })
-            receipt = {
-                "ok": False,
-                "request_id": request_id,
-                "batch_digest": batch_digest,
-                "secret_redaction_applied": True,
-                "gates_checked": gates_checked,
-                "results": results,
-            }
-            if idempotency_key is not None and ctx.idempotency_cache is not None:
-                ctx.idempotency_cache[idempotency_key] = (batch_digest, copy.deepcopy(receipt))
-            return receipt
+            _skip_remaining(idx + 1)
+            return _finish_failure()
         try:
-            scrubbed = _scrub_secrets(raw_result, sealed_slice)
+            scrubbed = _scrub_secrets(raw_result, batch_secrets)
             json.dumps(scrubbed, allow_nan=False)
         except Exception:
             results.append({
@@ -617,26 +677,8 @@ def execute_codemode(
                 "ok": False,
                 "error": "executed, output unavailable or non-JSON",
             })
-            for rem_spec, _, _, _ in prepared[idx + 1:]:
-                results.append({
-                    "tool": rem_spec.name,
-                    "attempted": False,
-                    "executed": False,
-                    "completed": False,
-                    "ok": False,
-                    "error": "skipped after earlier failure",
-                })
-            receipt = {
-                "ok": False,
-                "request_id": request_id,
-                "batch_digest": batch_digest,
-                "secret_redaction_applied": True,
-                "gates_checked": gates_checked,
-                "results": results,
-            }
-            if idempotency_key is not None and ctx.idempotency_cache is not None:
-                ctx.idempotency_cache[idempotency_key] = (batch_digest, copy.deepcopy(receipt))
-            return receipt
+            _skip_remaining(idx + 1)
+            return _finish_failure()
         results.append({
             "tool": spec.name,
             "attempted": True,
@@ -654,8 +696,8 @@ def execute_codemode(
         "gates_checked": gates_checked,
         "results": results,
     }
-    if idempotency_key is not None and ctx.idempotency_cache is not None:
-        ctx.idempotency_cache[idempotency_key] = (batch_digest, copy.deepcopy(receipt))
+    if idempotency_key is not None and ctx.idempotency_store is not None:
+        ctx.idempotency_store.complete(ctx.principal, idempotency_key, receipt)
     return receipt
 
 
@@ -733,11 +775,6 @@ def handle_mcp_request(
     and MCP-Protocol-Version header consistency before forwarding to this handler.
     """
     req_id: Any = None
-    try:
-        validated_vault = _validate_vault(credential_vault)
-    except GateDeniedError:
-        return _jsonrpc_error(None, -32603, "Internal server configuration error")
-
     try:
         if isinstance(payload, (str, bytes)):
             try:
@@ -823,7 +860,7 @@ def handle_mcp_request(
                     arguments["calls"],
                     registry=registry,
                     gate_policy=gate_policy,
-                    credential_vault=validated_vault,
+                    credential_vault=credential_vault,
                     context=context,
                     idempotency_key=arguments.get("idempotency_key"),
                 )

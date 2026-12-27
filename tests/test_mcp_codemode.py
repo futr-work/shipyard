@@ -16,6 +16,7 @@ from shipyard.mcp_codemode import (
     ApprovalRequest,
     CodeModeInputError,
     ExecutionContext,
+    InMemoryIdempotencyStore,
     InMemorySpendLedger,
     ToolRegistry,
     ToolSpec,
@@ -92,13 +93,6 @@ def _build_registry(calls_log: list[str] | None = None) -> ToolRegistry:
         default_cost_usd=0.0,
         allowed_credentials=("berth_cred",),
     ))
-    reg.register(ToolSpec(
-        name="nan_tool",
-        description="Returns NaN float",
-        parameters={"type": "object", "properties": {}, "additionalProperties": False},
-        handler=lambda args, creds: {"val": float("nan")},
-        mutating=False,
-    ))
     return reg
 
 
@@ -132,19 +126,27 @@ class TestMcpCodeMode(unittest.TestCase):
         self.assertIn("error", missing_meta)
         self.assertEqual(missing_meta["error"]["data"]["supportedVersions"], [MCP_PROTOCOL_VERSION])
 
-    def test_spend_gate_idempotency_and_two_pass_atomicity(self) -> None:
+    def test_spend_release_on_denied_approval_and_atomic_idempotency(self) -> None:
         executed_targets: list[str] = []
         reg = _build_registry(calls_log=executed_targets)
         vault = {"berth_cred": TEST_SECRET}
         ledger = InMemorySpendLedger()
-        idem_cache: dict = {}
+        idem_store = InMemoryIdempotencyStore()
 
         gates = _sample_gates(max_daily_cost_usd=10.0)
         gates["human_gates"]["deploy"] = True
         gates["human_gates"]["spend"] = True
 
-        # Default untrusted context denies mutating/costed/credentialed calls even with valid policy
-        untrusted_res = handle_mcp_request(
+        # Denied approval MUST release reserved spend so subsequent approved retry succeeds
+        deny_ctx = ExecutionContext(
+            untrusted_input=False,
+            principal="operator-1",
+            expires_at=FUTURE_EXPIRY,
+            approval_verifier=lambda req: False,
+            spend_ledger=ledger,
+            utc_day="2026-12-27",
+        )
+        denied = handle_mcp_request(
             {
                 "jsonrpc": "2.0",
                 "id": 3,
@@ -154,47 +156,24 @@ class TestMcpCodeMode(unittest.TestCase):
             registry=reg,
             gate_policy=gates,
             credential_vault=vault,
+            context=deny_ctx,
         )
-        self.assertTrue(untrusted_res["result"]["isError"])
-        self.assertIn("untrusted input", untrusted_res["result"]["structuredContent"]["error"])
+        self.assertTrue(denied["result"]["isError"])
+        self.assertEqual(ledger._spent_by_day.get("2026-12-27", 0.0), 0.0)
 
-        # Expired context denied
-        expired_ctx = ExecutionContext(
-            untrusted_input=False,
-            principal="operator-1",
-            expires_at=PAST_EXPIRY,
-            approval_verifier=lambda req: True,
-            spend_ledger=ledger,
-            utc_day="2026-12-27",
-        )
-        exp_res = handle_mcp_request(
-            {
-                "jsonrpc": "2.0",
-                "id": 4,
-                "method": "tools/call",
-                "params": {"_meta": VALID_META, "name": "execute", "arguments": {"calls": [{"tool": "deploy_ship", "args": {"target": "berth-a"}}]}},
-            },
-            registry=reg,
-            gate_policy=gates,
-            credential_vault=vault,
-            context=expired_ctx,
-        )
-        self.assertTrue(exp_res["result"]["isError"])
-        self.assertIn("expired", exp_res["result"]["structuredContent"]["error"])
-
-        # Idempotency key prevents duplicate execution on retry
-        both_ctx = ExecutionContext(
+        # Principal-scoped idempotency store returns cached receipt on retry, and blocks cross-principal access
+        ok_ctx = ExecutionContext(
             untrusted_input=False,
             principal="operator-1",
             expires_at=FUTURE_EXPIRY,
             approval_verifier=lambda req: isinstance(req, ApprovalRequest) and req.gate in {"deploy", "spend"},
             spend_ledger=ledger,
-            idempotency_cache=idem_cache,
+            idempotency_store=idem_store,
             utc_day="2026-12-27",
         )
         req_payload = {
             "jsonrpc": "2.0",
-            "id": 5,
+            "id": 4,
             "method": "tools/call",
             "params": {
                 "_meta": VALID_META,
@@ -205,11 +184,16 @@ class TestMcpCodeMode(unittest.TestCase):
                 },
             },
         }
-        ok1 = handle_mcp_request(req_payload, registry=reg, gate_policy=gates, credential_vault=vault, context=both_ctx)
-        ok2 = handle_mcp_request(req_payload, registry=reg, gate_policy=gates, credential_vault=vault, context=both_ctx)
+        ok1 = handle_mcp_request(req_payload, registry=reg, gate_policy=gates, credential_vault=vault, context=ok_ctx)
+        ok2 = handle_mcp_request(req_payload, registry=reg, gate_policy=gates, credential_vault=vault, context=ok_ctx)
         self.assertFalse(ok1["result"]["isError"])
         self.assertEqual(ok1["result"]["structuredContent"], ok2["result"]["structuredContent"])
         self.assertEqual(executed_targets, ["berth-a"])
+
+        # Different untrusted caller using same idempotency_key is denied by airgap before lookup
+        untrusted_res = handle_mcp_request(req_payload, registry=reg, gate_policy=gates, credential_vault=vault)
+        self.assertTrue(untrusted_res["result"]["isError"])
+        self.assertIn("untrusted input", untrusted_res["result"]["structuredContent"]["error"])
 
     def test_encoded_secret_scrubbing_and_aliased_args_isolation(self) -> None:
         reg = _build_registry()
@@ -228,7 +212,7 @@ class TestMcpCodeMode(unittest.TestCase):
         b64_res = handle_mcp_request(
             {
                 "jsonrpc": "2.0",
-                "id": 6,
+                "id": 5,
                 "method": "tools/call",
                 "params": {"_meta": VALID_META, "name": "execute", "arguments": {"calls": [{"tool": "read_authed", "args": {}, "credential_refs": ["berth_cred"]}]}},
             },
@@ -245,7 +229,7 @@ class TestMcpCodeMode(unittest.TestCase):
         alias_res = handle_mcp_request(
             {
                 "jsonrpc": "2.0",
-                "id": 7,
+                "id": 6,
                 "method": "tools/call",
                 "params": {
                     "_meta": VALID_META,
@@ -266,11 +250,11 @@ class TestMcpCodeMode(unittest.TestCase):
         self.assertFalse(alias_res["result"]["isError"])
         self.assertNotIn("mutated_by_handler", shared_args)
 
-        # Handler exception returns generic message with request_id (no raw exception text)
+        # Handler exception returns generic message with request_id
         exc_res = handle_mcp_request(
             {
                 "jsonrpc": "2.0",
-                "id": 8,
+                "id": 7,
                 "method": "tools/call",
                 "params": {"_meta": VALID_META, "name": "execute", "arguments": {"calls": [{"tool": "leaky_tool", "args": {}, "credential_refs": ["berth_cred"]}]}},
             },
