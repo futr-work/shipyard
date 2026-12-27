@@ -25,6 +25,21 @@
       "templates": {"type": "array", "items": {"type": "object"}}, "accounts": {"type": "array", "items": {"type": "object"}}
     }, "additionalProperties": false},
     "formulas": {"type": "array", "items": {"type": "string"}},
-    "runtime_profile": {"type": "object", "additionalProperties": true}
+    "runtime_profile": {"type": "object", "additionalProperties": true},
+    "tool_surface": {
+      "type": "object",
+      "required": ["protocol", "protocol_version", "transport", "mode", "tools", "sealed_credentials", "gates_enforced"],
+      "properties": {
+        "protocol": {"enum": ["mcp"]},
+        "protocol_version": {"type": "string", "minLength": 1},
+        "transport": {"enum": ["stateless_http", "stdio", "embedded"]},
+        "mode": {"enum": ["code_mode", "direct"]},
+        "tools": {"type": "array", "minItems": 1, "uniqueItems": true, "items": {"enum": ["search", "execute"]}},
+        "sealed_credentials": {"type": "boolean", "const": true},
+        "max_surface_tokens": {"type": "integer", "minimum": 1},
+        "gates_enforced": {"type": "boolean", "const": true}
+      },
+      "additionalProperties": false
+    }
   }, "additionalProperties": false
 }
