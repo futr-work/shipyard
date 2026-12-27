@@ -11,6 +11,7 @@ from .projection import validate_projection, validate_radar
 CHART_SCHEMA_VERSION = "nautical-chart.v1"
 CHART_LAYERS = ("harbor", "wake", "course", "hazard", "brain_lens")
 MAX_LAYER_ITEMS = 25
+SEVERITY_RANK = {"critical": 4, "warning": 3, "notice": 2, "info": 1}
 
 
 def _finite_coord(lon: float, lat: float) -> list[float]:
@@ -72,7 +73,9 @@ def build_nautical_chart(
     wip_active = snapshot.get("wip_active", 0)
     max_wip = snapshot.get("max_wip", 4)
     spaces = sorted(projection.get("spaces", []), key=lambda s: str(s.get("id", "")))
-    for idx, space in enumerate(spaces):
+    if len(spaces) > MAX_LAYER_ITEMS:
+        truncated["harbor"] = len(spaces) - MAX_LAYER_ITEMS
+    for idx, space in enumerate(spaces[:MAX_LAYER_ITEMS]):
         sid = str(space.get("id", f"space-{idx}"))
         features.append(_feature(
             _unique_id(f"harbor:{sid}"),
@@ -169,6 +172,7 @@ def build_nautical_chart(
                 continue
             valid_hazards.append((sig, score))
 
+    valid_hazards.sort(key=lambda item: (-SEVERITY_RANK.get(item[0]["severity"], 0), -item[1], str(item[0]["signal_id"])))
     if len(valid_hazards) > MAX_LAYER_ITEMS:
         truncated["hazard"] = len(valid_hazards) - MAX_LAYER_ITEMS
     for idx, (sig, score) in enumerate(valid_hazards[:MAX_LAYER_ITEMS]):
@@ -218,11 +222,16 @@ def build_nautical_chart(
 
 
 def _valid_coord_pair(coord: Any) -> bool:
-    return (
-        isinstance(coord, list)
-        and len(coord) == 2
-        and all(isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v) for v in coord)
-    )
+    if not isinstance(coord, list) or len(coord) != 2:
+        return False
+    for v in coord:
+        if isinstance(v, bool):
+            return False
+        if isinstance(v, int):
+            continue
+        if not isinstance(v, float) or not math.isfinite(v):
+            return False
+    return True
 
 
 def validate_nautical_chart(doc: dict[str, Any]) -> list[str]:

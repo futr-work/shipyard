@@ -614,7 +614,6 @@ async function syncLiveBridge() {
       });
       renderSignals();
     }
-    await syncNauticalChart();
     requestAnimationFrame(() => shader.updateDecks());
   } catch {
     // Offline static fallback
@@ -709,13 +708,28 @@ function renderNauticalChart() {
 }
 
 async function syncNauticalChart() {
+  const sub = document.getElementById('chart-sub');
   try {
     const res = await fetch('/api/bridge/chart.geojson', { cache: 'no-store' });
-    if (!res.ok) return;
+    if (!res.ok) {
+      if (sub) sub.textContent = 'nautical-chart.v1 · [STALE] chart endpoint error';
+      return;
+    }
     chartState.doc = await res.json();
+    if (sub && chartState.doc) {
+      const dropped = Number(chartState.doc.dropped_signals || 0);
+      const trunc = chartState.doc.truncated || {};
+      const truncTotal = Object.values(trunc).reduce((a, b) => a + Number(b || 0), 0);
+      const notes = [];
+      if (truncTotal > 0) notes.push(`${truncTotal} hidden`);
+      if (dropped > 0) notes.push(`${dropped} rejected`);
+      sub.textContent = notes.length
+        ? `nautical-chart.v1 · Bridge snapshot · ${notes.join(', ')}`
+        : 'nautical-chart.v1 · Bridge snapshot · click any mark to inspect';
+    }
     renderNauticalChart();
   } catch {
-    // Offline fallback
+    if (sub) sub.textContent = 'nautical-chart.v1 · [STALE] offline or invalid JSON';
   }
 }
 
@@ -748,13 +762,13 @@ if (chartSvg) {
     if (!drag) return;
     const rect = chartSvg.getBoundingClientRect();
     if (!rect.width || !rect.height) return;
-    const scaleX = (20 / chartState.zoom) / rect.width;
-    const scaleY = (12 / chartState.zoom) / rect.height;
-    chartState.panX = drag.panX - (e.clientX - drag.x) * scaleX;
-    chartState.panY = drag.panY - (e.clientY - drag.y) * scaleY;
+    const scale = Math.max((20 / chartState.zoom) / rect.width, (12 / chartState.zoom) / rect.height);
+    chartState.panX = drag.panX - (e.clientX - drag.x) * scale;
+    chartState.panY = drag.panY - (e.clientY - drag.y) * scale;
     renderNauticalChart();
   });
   window.addEventListener('pointerup', () => { drag = null; });
+  window.addEventListener('pointercancel', () => { drag = null; });
 }
 
 // Init
@@ -766,5 +780,6 @@ renderSignals();
 startRadar();
 renderNauticalChart();
 syncLiveBridge();
-setInterval(syncLiveBridge, 4000);
+syncNauticalChart();
+setInterval(() => { syncLiveBridge(); syncNauticalChart(); }, 4000);
 requestAnimationFrame(() => shader.updateDecks());

@@ -114,6 +114,18 @@ class TestNauticalChart(unittest.TestCase):
         chart["features"][0]["geometry"]["coordinates"] = [float("nan"), 0.0]
         self.assertTrue(validate_nautical_chart(chart))
 
+    def test_critical_hazard_preserved_over_low_severity_cap(self) -> None:
+        snap = _sample_snapshot()
+        low = [dict(snap["radar"][0], signal_id=f"info-{i}", severity="info", score=1.0) for i in range(30)]
+        crit = dict(snap["radar"][0], signal_id="crit-1", severity="critical", score=9.9)
+        snap["radar"] = low + [crit]
+        chart = build_nautical_chart(snap)
+        self.assertEqual(validate_nautical_chart(chart), [])
+        self.assertEqual(chart["truncated"]["hazard"], 6)
+        hazards = [f for f in chart["features"] if f["properties"]["layer"] == "hazard"]
+        self.assertEqual(len(hazards), 25)
+        self.assertEqual(hazards[0]["properties"]["signal_id"], "crit-1")
+
     def test_collect_bridge_snapshot_to_chart_roundtrip(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             snap = collect_bridge_snapshot(Path(tmp) / ".shipyard")
