@@ -1116,3 +1116,63 @@ html, body {
   .receipt-row { grid-template-columns: 76px 1fr auto; }
   .receipt-fam { display: none; }
 }
+
+/* ── Open Ocean Nautical Chart (#17) ─────────────────────────────────────── */
+.chart-deck {
+  padding: 20px 24px;
+}
+
+.chart-controls {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.chart-layers,
+.chart-zoom {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.chart-layer-pill,
+.chart-zoom-btn {
+  padding: 4px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--hairline);
+  background: var(--surface-well);
+  color: var(--ink-secondary);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  cursor: pointer;
+  transition: background var(--dur-fast), color var(--dur-fast), border-color var(--dur-fast);
+}
+
+.chart-layer-pill.active,
+.chart-zoom-btn:hover {
+  background: var(--surface-well-hover);
+  color: var(--ink-primary);
+  border-color: var(--hairline-strong);
+}
+
+.chart-viewport {
+  margin-top: 12px;
+  border-radius: var(--r-bay);
+  border: 1px solid var(--hairline);
+  background: radial-gradient(circle at 50% 45%, rgba(14, 165, 233, 0.08), rgba(6, 12, 24, 0.55));
+  overflow: hidden;
+  height: 290px;
+}
+
+#nautical-chart-svg {
+  width: 100%;
+  height: 100%;
+  display: block;
+  touch-action: none;
+}
+
+.chart-node {
+  cursor: pointer;
+}

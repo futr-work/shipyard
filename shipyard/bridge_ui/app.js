@@ -620,6 +620,157 @@ async function syncLiveBridge() {
   }
 }
 
+// ── Open Ocean Nautical Chart Renderer (#17) ───────────────────────────────
+const chartState = {
+  doc: null,
+  zoom: 1,
+  panX: 0,
+  panY: 0,
+  activeLayers: new Set(['harbor', 'wake', 'course', 'hazard', 'brain_lens']),
+};
+
+function openFeatureDrawer(feat) {
+  const props = feat.properties || {};
+  document.getElementById('drawer-kicker').textContent = `NAUTICAL-CHART.V1 · ${String(props.layer || 'chart').toUpperCase()}`;
+  document.getElementById('drawer-title').textContent = String(props.label || props.run_id || props.signal_id || feat.id || 'Chart Mark');
+  const summaryEl = document.getElementById('drawer-summary');
+  if (props.untrusted_data) {
+    summaryEl.textContent = `[UNTRUSTED SIGNAL] ${props.summary || 'Advisory radar signal (read-only).'}`;
+  } else if (props.layer === 'brain_lens') {
+    summaryEl.textContent = 'Memory / Logbook harbor sector summary (Bridge snapshot, read-only).';
+  } else {
+    summaryEl.textContent = props.summary || 'Read-only GeoJSON feature from Bridge snapshot.';
+  }
+  document.getElementById('drawer-json').textContent = JSON.stringify(feat, null, 2);
+  scrim.classList.add('open');
+  panel.classList.add('open');
+}
+
+function renderNauticalChart() {
+  const svg = document.getElementById('nautical-chart-svg');
+  if (!svg) return;
+  const w = 20 / chartState.zoom;
+  const h = 12 / chartState.zoom;
+  svg.setAttribute('viewBox', `${(-w / 2 + chartState.panX).toFixed(3)} ${(-h / 2 + chartState.panY).toFixed(3)} ${w.toFixed(3)} ${h.toFixed(3)}`);
+  while (svg.firstChild) svg.removeChild(svg.firstChild);
+
+  const ns = 'http://www.w3.org/2000/svg';
+  const mk = (tag, attrs) => {
+    const el = document.createElementNS(ns, tag);
+    Object.entries(attrs).forEach(([k, v]) => el.setAttribute(k, String(v)));
+    return el;
+  };
+
+  // Bathymetry contours & graticule
+  [2.5, 5.0, 7.5].forEach(r => {
+    svg.appendChild(mk('circle', {
+      cx: 0, cy: 0, r,
+      fill: 'none', stroke: 'rgba(125, 211, 252, 0.12)', 'stroke-width': 0.04, 'stroke-dasharray': '0.18 0.18',
+    }));
+  });
+  svg.appendChild(mk('line', { x1: -12, y1: 0, x2: 12, y2: 0, stroke: 'rgba(148, 163, 184, 0.18)', 'stroke-width': 0.03 }));
+  svg.appendChild(mk('line', { x1: 0, y1: -8, x2: 0, y2: 8, stroke: 'rgba(148, 163, 184, 0.18)', 'stroke-width': 0.03 }));
+
+  const features = (chartState.doc && Array.isArray(chartState.doc.features)) ? chartState.doc.features : [];
+  const colors = { harbor: '#38bdf8', wake: '#34d399', course: '#a78bfa', hazard: '#f59e0b', brain_lens: '#f472b6' };
+
+  features.forEach(feat => {
+    const props = feat.properties || {};
+    const layer = props.layer;
+    if (!chartState.activeLayers.has(layer)) return;
+    const geom = feat.geometry || {};
+    const color = colors[layer] || '#e2e8f0';
+
+    if (geom.type === 'LineString' && Array.isArray(geom.coordinates)) {
+      const pts = geom.coordinates.map(([x, y]) => `${x},${-y}`).join(' ');
+      svg.appendChild(mk('polyline', {
+        points: pts,
+        fill: 'none',
+        stroke: color,
+        'stroke-width': 0.1,
+        'stroke-dasharray': props.line_style === 'dashed' ? '0.28 0.2' : 'none',
+      }));
+    } else if (geom.type === 'Point' && Array.isArray(geom.coordinates)) {
+      const [x, y] = geom.coordinates;
+      if (!Number.isFinite(x) || !Number.isFinite(y)) return;
+      const g = mk('g', { class: 'chart-node' });
+      g.appendChild(mk('circle', { cx: x, cy: -y, r: layer === 'harbor' ? 0.36 : 0.26, fill: color, stroke: '#0f172a', 'stroke-width': 0.06 }));
+      const rawLabel = String(props.label || props.run_id || props.signal_id || feat.id || '');
+      const label = mk('text', {
+        x: x + 0.38, y: -y + 0.12, fill: 'rgba(226, 232, 240, 0.88)', 'font-size': '0.42', 'font-family': 'monospace',
+      });
+      label.textContent = rawLabel.length > 18 ? `${rawLabel.slice(0, 17)}…` : rawLabel;
+      g.appendChild(label);
+      g.addEventListener('click', () => openFeatureDrawer(feat));
+      svg.appendChild(g);
+    }
+  });
+}
+
+async function syncNauticalChart() {
+  const sub = document.getElementById('chart-sub');
+  try {
+    const res = await fetch('/api/bridge/chart.geojson', { cache: 'no-store' });
+    if (!res.ok) {
+      if (sub) sub.textContent = 'nautical-chart.v1 · [STALE] chart endpoint error';
+      return;
+    }
+    chartState.doc = await res.json();
+    if (sub && chartState.doc) {
+      const dropped = Number(chartState.doc.dropped_signals || 0);
+      const trunc = chartState.doc.truncated || {};
+      const truncTotal = Object.values(trunc).reduce((a, b) => a + Number(b || 0), 0);
+      const notes = [];
+      if (truncTotal > 0) notes.push(`${truncTotal} hidden`);
+      if (dropped > 0) notes.push(`${dropped} rejected`);
+      sub.textContent = notes.length
+        ? `nautical-chart.v1 · Bridge snapshot · ${notes.join(', ')}`
+        : 'nautical-chart.v1 · Bridge snapshot · click any mark to inspect';
+    }
+    renderNauticalChart();
+  } catch {
+    if (sub) sub.textContent = 'nautical-chart.v1 · [STALE] offline or invalid JSON';
+  }
+}
+
+document.querySelectorAll('#chart-layer-toggles .chart-layer-pill').forEach(btn => {
+  btn.addEventListener('click', () => {
+    const layer = btn.getAttribute('data-layer');
+    if (chartState.activeLayers.has(layer)) {
+      chartState.activeLayers.delete(layer);
+      btn.classList.remove('active');
+    } else {
+      chartState.activeLayers.add(layer);
+      btn.classList.add('active');
+    }
+    renderNauticalChart();
+  });
+});
+document.getElementById('chart-zoom-in')?.addEventListener('click', () => { chartState.zoom = Math.min(4, chartState.zoom * 1.25); renderNauticalChart(); });
+document.getElementById('chart-zoom-out')?.addEventListener('click', () => { chartState.zoom = Math.max(0.4, chartState.zoom / 1.25); renderNauticalChart(); });
+document.getElementById('chart-zoom-reset')?.addEventListener('click', () => { chartState.zoom = 1; chartState.panX = 0; chartState.panY = 0; renderNauticalChart(); });
+
+// Drag-pan support on Open Ocean SVG
+const chartSvg = document.getElementById('nautical-chart-svg');
+if (chartSvg) {
+  let drag = null;
+  chartSvg.addEventListener('pointerdown', e => {
+    if (e.target.closest('.chart-node')) return;
+    drag = { x: e.clientX, y: e.clientY, panX: chartState.panX, panY: chartState.panY };
+  });
+  window.addEventListener('pointermove', e => {
+    if (!drag) return;
+    const rect = chartSvg.getBoundingClientRect();
+    if (!rect.width || !rect.height) return;
+    const scale = Math.max((20 / chartState.zoom) / rect.width, (12 / chartState.zoom) / rect.height);
+    chartState.panX = drag.panX - (e.clientX - drag.x) * scale;
+    chartState.panY = drag.panY - (e.clientY - drag.y) * scale;
+    renderNauticalChart();
+  });
+  window.addEventListener('pointerup', () => { drag = null; });
+  window.addEventListener('pointercancel', () => { drag = null; });
+}
+
 // Init
 renderGates();
 renderBerths();
@@ -627,6 +778,8 @@ renderActivityGrid();
 renderReceipts();
 renderSignals();
 startRadar();
+renderNauticalChart();
 syncLiveBridge();
-setInterval(syncLiveBridge, 4000);
+syncNauticalChart();
+setInterval(() => { syncLiveBridge(); syncNauticalChart(); }, 4000);
 requestAnimationFrame(() => shader.updateDecks());

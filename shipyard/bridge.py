@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import mimetypes
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -10,7 +11,10 @@ from typing import Any
 
 from .config import load_config
 from .logbook import Logbook
+from .nautical_chart import build_nautical_chart, validate_nautical_chart
 from .projection import build_projection, radar_records, wake_course
+
+logger = logging.getLogger(__name__)
 
 UI_DIR = Path(__file__).resolve().parent / "bridge_ui"
 
@@ -98,6 +102,11 @@ def serve_bridge(
                 self.send_header("Content-Type", "application/json; charset=utf-8")
                 self.end_headers()
                 return
+            if path == "/api/bridge/chart.geojson":
+                self.send_response(200)
+                self.send_header("Content-Type", "application/geo+json; charset=utf-8")
+                self.end_headers()
+                return
             rel = "index.html" if path in {"/", ""} else path.lstrip("/")
             target = (UI_DIR / rel).resolve()
             if UI_DIR in target.parents and target.is_file():
@@ -114,6 +123,20 @@ def serve_bridge(
             if path == "/api/bridge":
                 snap = collect_bridge_snapshot(resolved_root, config_path)
                 self._send(200, json.dumps(snap, indent=2).encode("utf-8"), "application/json; charset=utf-8")
+                return
+            if path == "/api/bridge/chart.geojson":
+                try:
+                    snap = collect_bridge_snapshot(resolved_root, config_path)
+                    chart = build_nautical_chart(snap)
+                    if validate_nautical_chart(chart):
+                        raise ValueError("invalid chart document")
+                    body = json.dumps(chart, indent=2, allow_nan=False).encode("utf-8")
+                except Exception as exc:
+                    logger.error("bridge chart.geojson failed exc_type=%s", type(exc).__name__)
+                    err = json.dumps({"ok": False, "error": "chart unavailable"}).encode("utf-8")
+                    self._send(500, err, "application/json; charset=utf-8")
+                    return
+                self._send(200, body, "application/geo+json; charset=utf-8")
                 return
             rel = "index.html" if path in {"/", ""} else path.lstrip("/")
             target = (UI_DIR / rel).resolve()
