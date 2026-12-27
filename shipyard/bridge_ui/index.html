@@ -35,6 +35,7 @@
 
       <nav class="nav-pills" aria-label="Bridge Views">
         <button class="nav-pill active" data-view="all">Bridge</button>
+        <button class="nav-pill" data-view="chart">Chart</button>
         <button class="nav-pill" data-view="berths">Berths</button>
         <button class="nav-pill" data-view="logbook">Logbook</button>
         <button class="nav-pill" data-view="radar">Radar</button>
@@ -105,6 +106,33 @@
       </div>
       <div class="gates-rail" id="gates-rail"></div>
       <div class="gate-detail-strip" id="gate-detail-strip"></div>
+    </section>
+
+    <!-- Frosted Surface #3b: Open Ocean Nautical Chart (projection.v1) -->
+    <section class="glass-deck chart-deck materialize materialize-delay-2" data-section="chart">
+      <div class="section-head">
+        <div>
+          <h2 class="section-title">Open Ocean Nautical Chart</h2>
+          <span class="section-sub">nautical-chart.v1 · GeoJSON over projection.v1 · click any mark to inspect</span>
+        </div>
+        <div class="chart-controls">
+          <div class="chart-layers" id="chart-layer-toggles">
+            <button class="chart-layer-pill active" data-layer="harbor">Harbor</button>
+            <button class="chart-layer-pill active" data-layer="wake">Wake</button>
+            <button class="chart-layer-pill active" data-layer="course">Course</button>
+            <button class="chart-layer-pill active" data-layer="hazard">Hazards</button>
+            <button class="chart-layer-pill active" data-layer="brain_lens">Brain Lens</button>
+          </div>
+          <div class="chart-zoom">
+            <button class="chart-zoom-btn" id="chart-zoom-in" title="Zoom in">+</button>
+            <button class="chart-zoom-btn" id="chart-zoom-out" title="Zoom out">−</button>
+            <button class="chart-zoom-btn" id="chart-zoom-reset" title="Reset view">Reset</button>
+          </div>
+        </div>
+      </div>
+      <div class="chart-viewport">
+        <svg id="nautical-chart-svg" viewBox="-10 -6 20 12" role="img" aria-label="Open Ocean Nautical Chart"></svg>
+      </div>
     </section>
 
     <!-- Frosted Surface #4: Active Berths -->
