@@ -7,6 +7,7 @@ import copy
 import hashlib
 import inspect
 import json
+import logging
 import math
 import re
 import threading
@@ -17,6 +18,8 @@ from datetime import datetime, timezone
 from typing import Any, Callable, Protocol
 
 from .gates import finite_non_negative
+
+logger = logging.getLogger(__name__)
 
 MCP_PROTOCOL_VERSION = "2026-07-28"
 MCP_VERSION_META_KEY = "io.modelcontextprotocol/protocolVersion"
@@ -206,6 +209,29 @@ def _check_context_not_expired(context: ExecutionContext) -> None:
         raise GateDeniedError("gates.v1: approval context has expired")
 
 
+def _compile_json_schema_pattern(pattern: str) -> re.Pattern[str]:
+    """Compile a JSON Schema regex where unescaped '$' outside [...] matches end-of-string (\\Z)."""
+    out: list[str] = []
+    in_class = False
+    i = 0
+    while i < len(pattern):
+        ch = pattern[i]
+        if ch == "\\" and i + 1 < len(pattern):
+            out.append(pattern[i : i + 2])
+            i += 2
+            continue
+        if ch == "[" and not in_class:
+            in_class = True
+            out.append(ch)
+        elif ch == "]" and in_class:
+            in_class = False
+            out.append(ch)
+        elif ch == "$" and not in_class:
+            out.append(r"\Z")
+        else:
+            out.append(ch)
+        i += 1
+    return re.compile("".join(out))
 def _validate_supported_schema(schema: Any, where: str = "parameters", depth: int = 0) -> None:
     if depth > MAX_JSON_DEPTH:
         raise CodeModeInputError(f"{where}: schema nesting depth exceeds maximum")
@@ -232,7 +258,7 @@ def _validate_supported_schema(schema: Any, where: str = "parameters", depth: in
         if not isinstance(schema["pattern"], str):
             raise CodeModeInputError(f"{where}: pattern must be a string")
         try:
-            re.compile(schema["pattern"])
+            _compile_json_schema_pattern(schema["pattern"])
         except re.error as exc:
             raise CodeModeInputError(f"{where}: invalid regex pattern: {exc}") from exc
     if "items" in schema:
@@ -258,7 +284,7 @@ class ToolRegistry:
             raise CodeModeInputError(f"duplicate tool registration: {spec.name}")
         if not isinstance(spec.mutating, bool):
             raise CodeModeInputError(f"mutating flag for '{spec.name}' must be a boolean")
-        if inspect.iscoroutinefunction(spec.handler) or inspect.isgeneratorfunction(spec.handler):
+        if inspect.iscoroutinefunction(spec.handler) or inspect.isgeneratorfunction(spec.handler) or inspect.isasyncgenfunction(spec.handler):
             raise CodeModeInputError(f"async/generator handler is not supported for tool '{spec.name}'")
         if not isinstance(spec.allowed_credentials, tuple) or any(
             not isinstance(c, str) or not c.strip() for c in spec.allowed_credentials
@@ -353,27 +379,36 @@ def _secret_variants(vault: dict[str, str]) -> list[str]:
     variants: set[str] = set()
     for secret in vault.values():
         raw_bytes = secret.encode("utf-8")
-        b64_std = base64.b64encode(raw_bytes).decode("ascii")
-        b64_url = base64.urlsafe_b64encode(raw_bytes).decode("ascii")
+        hex_lower = raw_bytes.hex()
         variants.update({
             secret,
             json.dumps(secret)[1:-1],
             repr(secret)[1:-1],
-            b64_std,
-            b64_std.rstrip("="),
-            b64_url,
-            b64_url.rstrip("="),
-            raw_bytes.hex(),
+            hex_lower,
+            hex_lower.upper(),
             urllib.parse.quote(secret, safe=""),
             urllib.parse.quote_plus(secret),
         })
+        for offset, prefix_chars in ((0, 0), (1, 2), (2, 3)):
+            padded = (b"\x00" * offset) + raw_bytes
+            for enc in (base64.b64encode, base64.urlsafe_b64encode):
+                core = enc(padded).decode("ascii")[prefix_chars:].rstrip("=")
+                # Trim trailing base64 char if partial-byte boundary differs when embedded
+                if offset == 0 and len(raw_bytes) % 3 != 0 and len(core) > 1:
+                    core_stable = core[:-1]
+                else:
+                    core_stable = core
+                if len(core_stable) >= 12:
+                    variants.add(core_stable)
+                if len(core) >= 12:
+                    variants.add(core)
     return sorted((v for v in variants if v), key=len, reverse=True)
 
 
 def _scrub_secrets(value: Any, vault: dict[str, str], depth: int = 0, _variants: list[str] | None = None) -> Any:
     if depth > MAX_JSON_DEPTH:
         raise CodeModeInputError("output nesting depth exceeds maximum")
-    if inspect.isawaitable(value) or inspect.isgenerator(value):
+    if inspect.isawaitable(value) or inspect.isgenerator(value) or inspect.isasyncgen(value):
         raise CodeModeInputError("awaitable/generator output is not supported")
     secrets = _variants if _variants is not None else _secret_variants(vault)
     if isinstance(value, str):
@@ -398,7 +433,12 @@ def _scrub_secrets(value: Any, vault: dict[str, str], depth: int = 0, _variants:
         if not math.isfinite(value):
             raise CodeModeInputError("non-finite float in output")
         return value
-    if isinstance(value, (int, bool)) or value is None:
+    if isinstance(value, int) and not isinstance(value, bool):
+        s_val = str(value)
+        if any(s in s_val for s in secrets):
+            return "<SEALED>"
+        return value
+    if isinstance(value, bool) or value is None:
         return value
     raise CodeModeInputError(f"non-JSON output type: {type(value).__name__}")
 
@@ -452,7 +492,7 @@ def _validate_against_schema(value: Any, schema: dict[str, Any], where: str = "a
             raise CodeModeInputError(f"{where}: string too short")
         if "maxLength" in schema and len(value) > schema["maxLength"]:
             raise CodeModeInputError(f"{where}: string too long")
-        if "pattern" in schema and not re.search(schema["pattern"], value):
+        if "pattern" in schema and not _compile_json_schema_pattern(schema["pattern"]).search(value):
             raise CodeModeInputError(f"{where}: pattern mismatch")
 
     if _is_finite_number(value):
@@ -636,13 +676,13 @@ def execute_codemode(
         if reserved_cost > 0 and ctx.spend_ledger is not None:
             try:
                 ctx.spend_ledger.release(day, reserved_cost)
-            except Exception:
-                pass
+            except Exception as rel_exc:
+                logger.error("spend_ledger.release failed request_id=%s exc_type=%s", request_id, type(rel_exc).__name__)
         if idem_started and idempotency_key is not None and ctx.idempotency_store is not None:
             try:
                 ctx.idempotency_store.abort(ctx.principal, idempotency_key, batch_digest)
-            except Exception:
-                pass
+            except Exception as abt_exc:
+                logger.error("idempotency_store.abort failed request_id=%s exc_type=%s", request_id, type(abt_exc).__name__)
         raise
 
     # Pass 2: Execute authorized calls; release cost of unattempted steps on early stop.
@@ -709,7 +749,14 @@ def execute_codemode(
                 return _finish_receipt(ok=False)
         try:
             raw_result = spec.handler(copy.deepcopy(args), dict(sealed_slice))
-        except Exception:
+        except Exception as exc:
+            logger.error(
+                "codemode handler failed request_id=%s batch_digest=%s tool=%s exc_type=%s",
+                request_id,
+                batch_digest,
+                spec.name,
+                type(exc).__name__,
+            )
             results.append({
                 "tool": spec.name,
                 "attempted": True,
@@ -720,7 +767,7 @@ def execute_codemode(
             })
             _skip_remaining(idx + 1)
             return _finish_receipt(ok=False)
-        if inspect.isawaitable(raw_result) or inspect.isgenerator(raw_result):
+        if inspect.isawaitable(raw_result) or inspect.isgenerator(raw_result) or inspect.isasyncgen(raw_result):
             if hasattr(raw_result, "close"):
                 try:
                     raw_result.close()
