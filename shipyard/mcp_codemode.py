@@ -73,6 +73,7 @@ class IdempotencyStoreProtocol(Protocol):
 
     def begin(self, principal: str, key: str, batch_digest: str) -> tuple[str, dict[str, Any] | None]: ...
     def complete(self, principal: str, key: str, receipt: dict[str, Any]) -> None: ...
+    def abort(self, principal: str, key: str, batch_digest: str) -> None: ...
 
 
 @dataclass(frozen=True)
@@ -100,7 +101,7 @@ class ToolSpec:
     description: str
     parameters: dict[str, Any]
     handler: Callable[[dict[str, Any], dict[str, str]], Any]
-    mutating: bool = False
+    mutating: bool
     gate: str | None = None
     default_cost_usd: float = 0.0
     allowed_credentials: tuple[str, ...] = ()
@@ -151,7 +152,7 @@ class InMemoryIdempotencyStore:
             if stored_digest != batch_digest:
                 raise CodeModeInputError("idempotency_key reused with different calls payload")
             if status == "in_progress":
-                raise CodeModeInputError("request with this idempotency_key is already in progress")
+                return ("in_progress", None)
             return ("completed", copy.deepcopy(receipt))
 
     def complete(self, principal: str, key: str, receipt: dict[str, Any]) -> None:
@@ -160,6 +161,12 @@ class InMemoryIdempotencyStore:
             if entry is not None:
                 _, stored_digest, _ = entry
                 self._entries[(principal, key)] = ("completed", stored_digest, copy.deepcopy(receipt))
+
+    def abort(self, principal: str, key: str, batch_digest: str) -> None:
+        with self._lock:
+            entry = self._entries.get((principal, key))
+            if entry is not None and entry[0] == "in_progress" and entry[1] == batch_digest:
+                del self._entries[(principal, key)]
 
 
 @dataclass(frozen=True)
@@ -248,6 +255,8 @@ class ToolRegistry:
             raise CodeModeInputError("tool name must be non-empty")
         if spec.name in self._tools:
             raise CodeModeInputError(f"duplicate tool registration: {spec.name}")
+        if not isinstance(spec.mutating, bool):
+            raise CodeModeInputError(f"mutating flag for '{spec.name}' must be a boolean")
         if inspect.iscoroutinefunction(spec.handler) or inspect.isgeneratorfunction(spec.handler):
             raise CodeModeInputError(f"async/generator handler is not supported for tool '{spec.name}'")
         if not isinstance(spec.allowed_credentials, tuple) or any(
@@ -558,30 +567,35 @@ def execute_codemode(
         total_batch_cost += spec.default_cost_usd
         prepared.append((spec, copy.deepcopy(args), sealed_slice, approval_reqs, is_privileged))
 
-    # Idempotency check AFTER airgap/principal/expiry/policy validation
+    # Idempotency check AFTER airgap/principal/expiry/policy validation; exhaustive status handling.
+    idem_started = False
     if idempotency_key is not None:
         if ctx.idempotency_store is None:
             raise CodeModeInputError("idempotency_key requires server idempotency_store")
         status, cached = ctx.idempotency_store.begin(ctx.principal, idempotency_key, batch_digest)
-        if status == "completed" and cached is not None:
-            return cached
+        if status == "completed" and isinstance(cached, dict):
+            return copy.deepcopy(cached)
+        if status != "new":
+            raise GateDeniedError(f"idempotency_store: cannot proceed with status '{status}'")
+        idem_started = True
 
-    # Phase 1b: Reserve spend; release if approval verification fails.
+    # Phase 1b & 1c: Reserve spend and verify approvals; release/abort on ANY pre-execution failure.
     reserved_cost = 0.0
-    if total_batch_cost > 0:
-        if ctx.spend_ledger is None:
-            raise GateDeniedError("gates.v1: spend_ledger required for non-zero cost batch")
-        reserved = ctx.spend_ledger.reserve(day, total_batch_cost, max_daily_cost_usd=max_daily)
-        if inspect.isawaitable(reserved):
-            if hasattr(reserved, "close"):
-                reserved.close()
-            raise GateDeniedError("gates.v1: async spend_ledger is not supported")
-        if not finite_non_negative(reserved) or reserved < total_batch_cost or reserved > max_daily:
-            raise GateDeniedError("gates.v1: spend_ledger reservation failed or out of bounds")
-        reserved_cost = total_batch_cost
-
-    # Phase 1c: Verify all required human-gate approvals (release spend on denial).
     try:
+        if total_batch_cost > 0:
+            if ctx.spend_ledger is None:
+                raise GateDeniedError("gates.v1: spend_ledger required for non-zero cost batch")
+            reserved = ctx.spend_ledger.reserve(day, total_batch_cost, max_daily_cost_usd=max_daily)
+            if inspect.isawaitable(reserved):
+                if hasattr(reserved, "close"):
+                    reserved.close()
+                raise GateDeniedError("gates.v1: async spend_ledger is not supported")
+            if not finite_non_negative(reserved) or reserved < total_batch_cost or reserved > max_daily:
+                if finite_non_negative(reserved) and reserved > max_daily:
+                    ctx.spend_ledger.release(day, total_batch_cost)
+                raise GateDeniedError("gates.v1: spend_ledger reservation failed or out of bounds")
+            reserved_cost = total_batch_cost
+
         for _, _, _, approval_reqs, _ in prepared:
             for req in approval_reqs:
                 if ctx.approval_verifier is None or ctx.approval_verifier(req) is not True:
@@ -591,27 +605,34 @@ def execute_codemode(
     except Exception:
         if reserved_cost > 0 and ctx.spend_ledger is not None:
             ctx.spend_ledger.release(day, reserved_cost)
+        if idem_started and idempotency_key is not None and ctx.idempotency_store is not None:
+            ctx.idempotency_store.abort(ctx.principal, idempotency_key, batch_digest)
         raise
 
-    # Pass 2: Execute authorized calls; handle mid-batch expiry without losing partial receipt.
+    # Pass 2: Execute authorized calls; release cost of unattempted steps on early stop.
     results: list[dict[str, Any]] = []
     batch_secrets = {k: v for _, _, slice_d, _, _ in prepared for k, v in slice_d.items()}
 
-    def _finish_failure() -> dict[str, Any]:
-        receipt = {
-            "ok": False,
+    def _finish_receipt(ok: bool) -> dict[str, Any]:
+        receipt: dict[str, Any] = {
+            "ok": ok,
             "request_id": request_id,
             "batch_digest": batch_digest,
             "secret_redaction_applied": True,
             "gates_checked": gates_checked,
             "results": results,
         }
-        if idempotency_key is not None and ctx.idempotency_store is not None:
-            ctx.idempotency_store.complete(ctx.principal, idempotency_key, receipt)
+        if idem_started and idempotency_key is not None and ctx.idempotency_store is not None:
+            try:
+                ctx.idempotency_store.complete(ctx.principal, idempotency_key, receipt)
+            except Exception:
+                receipt["idempotency_persisted"] = False
         return receipt
 
     def _skip_remaining(start_idx: int) -> None:
+        unattempted_cost = 0.0
         for rem_spec, _, _, _, _ in prepared[start_idx:]:
+            unattempted_cost += rem_spec.default_cost_usd
             results.append({
                 "tool": rem_spec.name,
                 "attempted": False,
@@ -620,12 +641,20 @@ def execute_codemode(
                 "ok": False,
                 "error": "skipped after earlier failure",
             })
+        if unattempted_cost > 0 and ctx.spend_ledger is not None:
+            ctx.spend_ledger.release(day, unattempted_cost)
 
     for idx, (spec, args, sealed_slice, _, is_privileged) in enumerate(prepared):
         if is_privileged:
             try:
                 _check_context_not_expired(ctx)
             except GateDeniedError:
+                if idx == 0:
+                    if reserved_cost > 0 and ctx.spend_ledger is not None:
+                        ctx.spend_ledger.release(day, reserved_cost)
+                    if idem_started and idempotency_key is not None and ctx.idempotency_store is not None:
+                        ctx.idempotency_store.abort(ctx.principal, idempotency_key, batch_digest)
+                    raise
                 results.append({
                     "tool": spec.name,
                     "attempted": False,
@@ -634,8 +663,11 @@ def execute_codemode(
                     "ok": False,
                     "error": "approval context expired before step",
                 })
-                _skip_remaining(idx + 1)
-                return _finish_failure()
+                _skip_remaining(idx)
+                results.pop()  # avoid double-counting current unattempted step
+                if spec.default_cost_usd > 0 and ctx.spend_ledger is not None:
+                    ctx.spend_ledger.release(day, spec.default_cost_usd)
+                return _finish_receipt(ok=False)
         try:
             raw_result = spec.handler(copy.deepcopy(args), dict(sealed_slice))
         except Exception:
@@ -648,7 +680,7 @@ def execute_codemode(
                 "error": f"handler failed (request_id={request_id})",
             })
             _skip_remaining(idx + 1)
-            return _finish_failure()
+            return _finish_receipt(ok=False)
         if inspect.isawaitable(raw_result) or inspect.isgenerator(raw_result):
             if hasattr(raw_result, "close"):
                 try:
@@ -664,7 +696,7 @@ def execute_codemode(
                 "error": "async/generator handler output is not supported",
             })
             _skip_remaining(idx + 1)
-            return _finish_failure()
+            return _finish_receipt(ok=False)
         try:
             scrubbed = _scrub_secrets(raw_result, batch_secrets)
             json.dumps(scrubbed, allow_nan=False)
@@ -678,7 +710,7 @@ def execute_codemode(
                 "error": "executed, output unavailable or non-JSON",
             })
             _skip_remaining(idx + 1)
-            return _finish_failure()
+            return _finish_receipt(ok=False)
         results.append({
             "tool": spec.name,
             "attempted": True,
@@ -688,17 +720,7 @@ def execute_codemode(
             "output": scrubbed,
         })
 
-    receipt = {
-        "ok": True,
-        "request_id": request_id,
-        "batch_digest": batch_digest,
-        "secret_redaction_applied": True,
-        "gates_checked": gates_checked,
-        "results": results,
-    }
-    if idempotency_key is not None and ctx.idempotency_store is not None:
-        ctx.idempotency_store.complete(ctx.principal, idempotency_key, receipt)
-    return receipt
+    return _finish_receipt(ok=True)
 
 
 def codemode_tool_definitions() -> list[dict[str, Any]]:

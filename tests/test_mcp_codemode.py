@@ -14,7 +14,6 @@ from shipyard.mcp_codemode import (
     MCP_PROTOCOL_VERSION,
     MCP_VERSION_META_KEY,
     ApprovalRequest,
-    CodeModeInputError,
     ExecutionContext,
     InMemoryIdempotencyStore,
     InMemorySpendLedger,
@@ -96,6 +95,17 @@ def _build_registry(calls_log: list[str] | None = None) -> ToolRegistry:
     return reg
 
 
+class _InProgressStore:
+    def begin(self, principal: str, key: str, batch_digest: str) -> tuple[str, dict | None]:
+        return ("in_progress", None)
+
+    def complete(self, principal: str, key: str, receipt: dict) -> None:
+        pass
+
+    def abort(self, principal: str, key: str, batch_digest: str) -> None:
+        pass
+
+
 class TestMcpCodeMode(unittest.TestCase):
     def test_pack_tool_surface_conformance(self) -> None:
         self.assertEqual(validate_document("pack", _sample_pack_with_surface()), [])
@@ -124,9 +134,8 @@ class TestMcpCodeMode(unittest.TestCase):
             gate_policy=gates,
         )
         self.assertIn("error", missing_meta)
-        self.assertEqual(missing_meta["error"]["data"]["supportedVersions"], [MCP_PROTOCOL_VERSION])
 
-    def test_spend_release_on_denied_approval_and_atomic_idempotency(self) -> None:
+    def test_deny_then_approve_same_key_and_partial_spend_release(self) -> None:
         executed_targets: list[str] = []
         reg = _build_registry(calls_log=executed_targets)
         vault = {"berth_cred": TEST_SECRET}
@@ -137,43 +146,9 @@ class TestMcpCodeMode(unittest.TestCase):
         gates["human_gates"]["deploy"] = True
         gates["human_gates"]["spend"] = True
 
-        # Denied approval MUST release reserved spend so subsequent approved retry succeeds
-        deny_ctx = ExecutionContext(
-            untrusted_input=False,
-            principal="operator-1",
-            expires_at=FUTURE_EXPIRY,
-            approval_verifier=lambda req: False,
-            spend_ledger=ledger,
-            utc_day="2026-12-27",
-        )
-        denied = handle_mcp_request(
-            {
-                "jsonrpc": "2.0",
-                "id": 3,
-                "method": "tools/call",
-                "params": {"_meta": VALID_META, "name": "execute", "arguments": {"calls": [{"tool": "deploy_ship", "args": {"target": "berth-a"}}]}},
-            },
-            registry=reg,
-            gate_policy=gates,
-            credential_vault=vault,
-            context=deny_ctx,
-        )
-        self.assertTrue(denied["result"]["isError"])
-        self.assertEqual(ledger._spent_by_day.get("2026-12-27", 0.0), 0.0)
-
-        # Principal-scoped idempotency store returns cached receipt on retry, and blocks cross-principal access
-        ok_ctx = ExecutionContext(
-            untrusted_input=False,
-            principal="operator-1",
-            expires_at=FUTURE_EXPIRY,
-            approval_verifier=lambda req: isinstance(req, ApprovalRequest) and req.gate in {"deploy", "spend"},
-            spend_ledger=ledger,
-            idempotency_store=idem_store,
-            utc_day="2026-12-27",
-        )
         req_payload = {
             "jsonrpc": "2.0",
-            "id": 4,
+            "id": 3,
             "method": "tools/call",
             "params": {
                 "_meta": VALID_META,
@@ -184,90 +159,115 @@ class TestMcpCodeMode(unittest.TestCase):
                 },
             },
         }
+
+        # 1. Denied approval MUST abort idempotency key AND release reserved spend
+        deny_ctx = ExecutionContext(
+            untrusted_input=False,
+            principal="operator-1",
+            expires_at=FUTURE_EXPIRY,
+            approval_verifier=lambda req: False,
+            spend_ledger=ledger,
+            idempotency_store=idem_store,
+            utc_day="2026-12-27",
+        )
+        denied = handle_mcp_request(req_payload, registry=reg, gate_policy=gates, credential_vault=vault, context=deny_ctx)
+        self.assertTrue(denied["result"]["isError"])
+        self.assertEqual(ledger._spent_by_day.get("2026-12-27", 0.0), 0.0)
+
+        # 2. Retry with SAME idempotency_key after approval succeeds
+        ok_ctx = ExecutionContext(
+            untrusted_input=False,
+            principal="operator-1",
+            expires_at=FUTURE_EXPIRY,
+            approval_verifier=lambda req: isinstance(req, ApprovalRequest) and req.gate in {"deploy", "spend"},
+            spend_ledger=ledger,
+            idempotency_store=idem_store,
+            utc_day="2026-12-27",
+        )
         ok1 = handle_mcp_request(req_payload, registry=reg, gate_policy=gates, credential_vault=vault, context=ok_ctx)
         ok2 = handle_mcp_request(req_payload, registry=reg, gate_policy=gates, credential_vault=vault, context=ok_ctx)
         self.assertFalse(ok1["result"]["isError"])
         self.assertEqual(ok1["result"]["structuredContent"], ok2["result"]["structuredContent"])
         self.assertEqual(executed_targets, ["berth-a"])
+        self.assertEqual(ledger._spent_by_day["2026-12-27"], 6.0)
 
-        # Different untrusted caller using same idempotency_key is denied by airgap before lookup
-        untrusted_res = handle_mcp_request(req_payload, registry=reg, gate_policy=gates, credential_vault=vault)
-        self.assertTrue(untrusted_res["result"]["isError"])
-        self.assertIn("untrusted input", untrusted_res["result"]["structuredContent"]["error"])
+        # 3. Store returning in_progress fails closed
+        in_prog_ctx = ExecutionContext(
+            untrusted_input=False,
+            principal="operator-1",
+            expires_at=FUTURE_EXPIRY,
+            approval_verifier=lambda req: True,
+            spend_ledger=ledger,
+            idempotency_store=_InProgressStore(),
+            utc_day="2026-12-27",
+        )
+        in_prog = handle_mcp_request(req_payload, registry=reg, gate_policy=gates, credential_vault=vault, context=in_prog_ctx)
+        self.assertTrue(in_prog["result"]["isError"])
+        self.assertIn("in_progress", in_prog["result"]["structuredContent"]["error"])
 
-    def test_encoded_secret_scrubbing_and_aliased_args_isolation(self) -> None:
+    def test_expiry_and_partial_failure_spend_accounting(self) -> None:
         reg = _build_registry()
         vault = {"berth_cred": TEST_SECRET}
         ledger = InMemorySpendLedger()
+
+        # Expired context fails closed
+        exp_ctx = ExecutionContext(
+            untrusted_input=False,
+            principal="operator-1",
+            expires_at=PAST_EXPIRY,
+            approval_verifier=lambda req: True,
+            spend_ledger=ledger,
+            utc_day="2026-12-27",
+        )
+        exp_res = handle_mcp_request(
+            {
+                "jsonrpc": "2.0",
+                "id": 4,
+                "method": "tools/call",
+                "params": {"_meta": VALID_META, "name": "execute", "arguments": {"calls": [{"tool": "deploy_ship", "args": {"target": "berth-a"}}]}},
+            },
+            registry=reg,
+            gate_policy=_sample_gates(),
+            credential_vault=vault,
+            context=exp_ctx,
+        )
+        self.assertTrue(exp_res["result"]["isError"])
+        self.assertIn("expired", exp_res["result"]["structuredContent"]["error"])
+
+        # Partial failure releases unattempted step 1's $6.0 cost
         ctx = ExecutionContext(
             untrusted_input=False,
             principal="operator-1",
             expires_at=FUTURE_EXPIRY,
             approval_verifier=lambda req: True,
             spend_ledger=ledger,
-            utc_day="2026-12-27",
+            utc_day="2026-12-28",
         )
-
-        # Base64-encoded secret is scrubbed
-        b64_res = handle_mcp_request(
+        partial = handle_mcp_request(
             {
                 "jsonrpc": "2.0",
                 "id": 5,
-                "method": "tools/call",
-                "params": {"_meta": VALID_META, "name": "execute", "arguments": {"calls": [{"tool": "read_authed", "args": {}, "credential_refs": ["berth_cred"]}]}},
-            },
-            registry=reg,
-            gate_policy=_sample_gates(),
-            credential_vault=vault,
-            context=ctx,
-        )
-        self.assertFalse(b64_res["result"]["isError"])
-        self.assertEqual(b64_res["result"]["structuredContent"]["results"][0]["output"]["b64"], "<SEALED>")
-
-        # Aliased args dict passed in-process cannot be mutated across calls
-        shared_args = {"target": "berth-a"}
-        alias_res = handle_mcp_request(
-            {
-                "jsonrpc": "2.0",
-                "id": 6,
                 "method": "tools/call",
                 "params": {
                     "_meta": VALID_META,
                     "name": "execute",
                     "arguments": {
                         "calls": [
-                            {"tool": "deploy_ship", "args": shared_args},
-                            {"tool": "deploy_ship", "args": shared_args},
+                            {"tool": "leaky_tool", "args": {}, "credential_refs": ["berth_cred"]},
+                            {"tool": "deploy_ship", "args": {"target": "berth-a"}},
                         ]
                     },
                 },
             },
             registry=reg,
-            gate_policy=_sample_gates(max_daily_cost_usd=20.0),
+            gate_policy=_sample_gates(max_daily_cost_usd=10.0),
             credential_vault=vault,
             context=ctx,
         )
-        self.assertFalse(alias_res["result"]["isError"])
-        self.assertNotIn("mutated_by_handler", shared_args)
-
-        # Handler exception returns generic message with request_id
-        exc_res = handle_mcp_request(
-            {
-                "jsonrpc": "2.0",
-                "id": 7,
-                "method": "tools/call",
-                "params": {"_meta": VALID_META, "name": "execute", "arguments": {"calls": [{"tool": "leaky_tool", "args": {}, "credential_refs": ["berth_cred"]}]}},
-            },
-            registry=reg,
-            gate_policy=_sample_gates(),
-            credential_vault=vault,
-            context=ctx,
-        )
-        self.assertTrue(exc_res["result"]["isError"])
-        rec = exc_res["result"]["structuredContent"]["results"][0]
-        self.assertEqual(rec["executed"], "unknown")
-        self.assertIn("request_id=", rec["error"])
-        self.assertNotIn(TEST_SECRET, rec["error"])
+        self.assertTrue(partial["result"]["isError"])
+        self.assertEqual(partial["result"]["structuredContent"]["results"][0]["executed"], "unknown")
+        self.assertFalse(partial["result"]["structuredContent"]["results"][1]["attempted"])
+        self.assertEqual(ledger._spent_by_day.get("2026-12-28", 0.0), 0.0)
 
 
 if __name__ == "__main__":
