@@ -31,14 +31,16 @@
       "required": ["protocol", "protocol_version", "transport", "mode", "tools", "sealed_credentials", "gates_enforced"],
       "properties": {
         "protocol": {"enum": ["mcp"]},
-        "protocol_version": {"type": "string", "minLength": 1},
+        "protocol_version": {"type": "string", "const": "2026-07-28"},
         "transport": {"enum": ["stateless_http", "stdio", "embedded"]},
-        "mode": {"enum": ["code_mode", "direct"]},
-        "tools": {"type": "array", "minItems": 1, "uniqueItems": true, "items": {"enum": ["search", "execute"]}},
+        "mode": {"enum": ["code_mode"]},
+        "tools": {"type": "array", "minItems": 2, "uniqueItems": true, "items": {"enum": ["search", "execute"]}},
         "sealed_credentials": {"type": "boolean", "const": true},
         "max_surface_tokens": {"type": "integer", "minimum": 1},
         "gates_enforced": {"type": "boolean", "const": true}
       },
+      "if": {"properties": {"mode": {"const": "code_mode"}}},
+      "then": {"properties": {"tools": {"allOf": [{"contains": {"const": "search"}}, {"contains": {"const": "execute"}}]}}},
       "additionalProperties": false
     }
   }, "additionalProperties": false

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import math
+import threading
 from dataclasses import dataclass, field
 from typing import Any, Callable
 
@@ -43,6 +44,36 @@ class ToolSpec:
     mutating: bool = False
     gate: str | None = None
     default_cost_usd: float = 0.0
+    allowed_credentials: tuple[str, ...] = ()
+
+
+@dataclass
+class SpendLedger:
+    """Thread-safe server-side daily spend ledger for atomic batch reservation."""
+
+    spent_usd: float = 0.0
+    _lock: threading.Lock = field(default_factory=threading.Lock, repr=False)
+
+    def reserve(self, amount_usd: float, *, max_daily_cost_usd: float) -> float:
+        if not finite_non_negative(amount_usd) or not finite_non_negative(max_daily_cost_usd):
+            raise GateDeniedError("gates.v1: spend amounts must be finite and non-negative")
+        with self._lock:
+            projected = self.spent_usd + amount_usd
+            if projected > max_daily_cost_usd:
+                raise GateDeniedError(
+                    f"gates.v1: projected daily spend {projected} exceeds max_daily_cost_usd {max_daily_cost_usd}"
+                )
+            self.spent_usd = projected
+            return self.spent_usd
+
+
+@dataclass(frozen=True)
+class ExecutionContext:
+    """Trusted server-side execution context (never supplied by the MCP client)."""
+
+    untrusted_input: bool = True
+    approval_verifier: Callable[[str, ToolSpec, dict[str, Any]], bool] | None = None
+    spend_ledger: SpendLedger | None = None
 
 
 @dataclass
@@ -54,8 +85,12 @@ class ToolRegistry:
     def register(self, spec: ToolSpec) -> None:
         if not spec.name or not spec.name.strip():
             raise CodeModeInputError("tool name must be non-empty")
+        if spec.name in self._tools:
+            raise CodeModeInputError(f"duplicate tool registration: {spec.name}")
         if spec.gate is not None and spec.gate not in VALID_HUMAN_GATES:
             raise CodeModeInputError(f"unknown gate category: {spec.gate}")
+        if spec.mutating and spec.gate is None:
+            raise CodeModeInputError(f"mutating tool '{spec.name}' must declare a gate")
         if not finite_non_negative(spec.default_cost_usd):
             raise CodeModeInputError("default_cost_usd must be finite and non-negative")
         self._tools[spec.name] = spec
@@ -79,6 +114,7 @@ class ToolRegistry:
                     "parameters": spec.parameters,
                     "mutating": spec.mutating,
                     "gate": spec.gate,
+                    "allowed_credentials": list(spec.allowed_credentials),
                 })
             if len(matches) >= limit:
                 break
@@ -95,43 +131,72 @@ def _has_non_finite(value: Any) -> bool:
     return False
 
 
+def _validate_vault(vault: dict[str, str]) -> dict[str, str]:
+    clean: dict[str, str] = {}
+    for k, v in vault.items():
+        if not isinstance(k, str) or not k or not isinstance(v, str) or len(v) < 4:
+            raise GateDeniedError("sealed credential vault entries must be non-empty keys with >=4 char secrets")
+        clean[k] = v
+    return clean
+
+
 def _scrub_secrets(value: Any, vault: dict[str, str]) -> Any:
-    secrets = [v for v in vault.values() if isinstance(v, str) and len(v) >= 4]
+    secrets = sorted(vault.values(), key=len, reverse=True)
     if isinstance(value, str):
         redacted = value
         for secret in secrets:
             if secret in redacted:
                 redacted = redacted.replace(secret, "<SEALED>")
         return redacted
-    if isinstance(value, list):
+    if isinstance(value, bytes):
+        return _scrub_secrets(value.decode("utf-8", errors="replace"), vault)
+    if isinstance(value, (list, tuple, set, frozenset)):
         return [_scrub_secrets(item, vault) for item in value]
     if isinstance(value, dict):
-        return {k: _scrub_secrets(v, vault) for k, v in value.items()}
-    return value
+        return {_scrub_secrets(str(k), vault): _scrub_secrets(v, vault) for k, v in value.items()}
+    if isinstance(value, (int, float, bool)) or value is None:
+        return value
+    return _scrub_secrets(str(value), vault)
+
+
+def _validate_args_against_schema(args: dict[str, Any], schema: dict[str, Any]) -> None:
+    if not isinstance(schema, dict):
+        return
+    for req in schema.get("required", []):
+        if req not in args:
+            raise CodeModeInputError(f"missing required arg: {req}")
+    props = schema.get("properties", {})
+    if schema.get("additionalProperties") is False:
+        unknown = [k for k in args if k not in props]
+        if unknown:
+            raise CodeModeInputError(f"unknown args: {', '.join(unknown)}")
+    for key, prop in props.items():
+        if key not in args or not isinstance(prop, dict):
+            continue
+        expected = prop.get("type")
+        val = args[key]
+        if expected == "string" and not isinstance(val, str):
+            raise CodeModeInputError(f"arg '{key}' must be a string")
+        if expected == "integer" and (isinstance(val, bool) or not isinstance(val, int)):
+            raise CodeModeInputError(f"arg '{key}' must be an integer")
+        if expected == "boolean" and not isinstance(val, bool):
+            raise CodeModeInputError(f"arg '{key}' must be a boolean")
+        if expected == "number" and (isinstance(val, bool) or not isinstance(val, (int, float)) or not math.isfinite(val)):
+            raise CodeModeInputError(f"arg '{key}' must be a finite number")
 
 
 def check_gates(
     spec: ToolSpec,
+    args: dict[str, Any],
     *,
     gate_policy: dict[str, Any],
-    approval_tokens: dict[str, str] | None = None,
-    estimated_cost_usd: float | None = None,
-    untrusted_input: bool = False,
+    context: ExecutionContext,
 ) -> None:
     """Enforce gates.v1 as a non-bypassable fail-closed mutation boundary."""
     if not isinstance(gate_policy, dict) or gate_policy.get("untrusted_input_airgap") is not True:
         raise GateDeniedError("gates.v1: untrusted_input_airgap must be true")
-    if untrusted_input and (spec.mutating or spec.gate is not None):
+    if context.untrusted_input and (spec.mutating or spec.gate is not None):
         raise GateDeniedError(f"gates.v1: untrusted input cannot trigger mutating/gated tool '{spec.name}'")
-
-    cost = spec.default_cost_usd if estimated_cost_usd is None else estimated_cost_usd
-    if not finite_non_negative(cost):
-        raise GateDeniedError("gates.v1: estimated_cost_usd must be finite and non-negative")
-    max_daily = gate_policy.get("max_daily_cost_usd")
-    if not finite_non_negative(max_daily):
-        raise GateDeniedError("gates.v1: max_daily_cost_usd must be finite and non-negative")
-    if cost > max_daily:
-        raise GateDeniedError(f"gates.v1: estimated cost {cost} exceeds max_daily_cost_usd {max_daily}")
 
     human_gates = gate_policy.get("human_gates")
     if not isinstance(human_gates, dict):
@@ -139,10 +204,12 @@ def check_gates(
     if spec.gate is not None:
         if spec.gate not in human_gates:
             raise GateDeniedError(f"gates.v1: missing human_gates.{spec.gate}")
-        if human_gates[spec.gate] is True:
-            token = (approval_tokens or {}).get(spec.gate)
-            if not isinstance(token, str) or not token.strip():
-                raise GateDeniedError(f"gates.v1: human gate '{spec.gate}' requires explicit approval")
+        gate_flag = human_gates[spec.gate]
+        if not isinstance(gate_flag, bool):
+            raise GateDeniedError(f"gates.v1: human_gates.{spec.gate} must be boolean")
+        if gate_flag is True:
+            if context.approval_verifier is None or context.approval_verifier(spec.gate, spec, args) is not True:
+                raise GateDeniedError(f"gates.v1: human gate '{spec.gate}' requires server-verified approval")
 
 
 def execute_codemode(
@@ -151,18 +218,21 @@ def execute_codemode(
     registry: ToolRegistry,
     gate_policy: dict[str, Any],
     credential_vault: dict[str, str] | None = None,
-    approval_tokens: dict[str, str] | None = None,
-    untrusted_input: bool = False,
+    context: ExecutionContext | None = None,
 ) -> dict[str, Any]:
-    """Run a bounded sequence of sandboxed Code Mode tool calls with sealed credentials."""
+    """Two-pass sandboxed Code Mode execution: authorize entire batch first, then execute."""
     if not isinstance(calls, list) or not calls or len(calls) > 20:
         raise CodeModeInputError("calls must be a non-empty list of at most 20 steps")
     if _has_non_finite(calls):
         raise CodeModeInputError("calls contain non-finite numeric values")
 
-    vault = dict(credential_vault or {})
-    results: list[dict[str, Any]] = []
+    ctx = context if context is not None else ExecutionContext(untrusted_input=True)
+    vault = _validate_vault(dict(credential_vault or {}))
+
+    # Pass 1: validate, authorize gates, check credential allowlists, and reserve batch spend atomically.
+    prepared: list[tuple[ToolSpec, dict[str, Any], dict[str, str]]] = []
     gates_checked: list[str] = []
+    total_batch_cost = 0.0
 
     for index, call in enumerate(calls):
         if not isinstance(call, dict):
@@ -177,15 +247,9 @@ def execute_codemode(
         spec = registry.get(tool_name)
         if spec is None:
             raise CodeModeInputError(f"unknown tool: {tool_name}")
+        _validate_args_against_schema(args, spec.parameters)
 
-        est_cost = call.get("estimated_cost_usd")
-        check_gates(
-            spec,
-            gate_policy=gate_policy,
-            approval_tokens=approval_tokens,
-            estimated_cost_usd=est_cost,
-            untrusted_input=untrusted_input,
-        )
+        check_gates(spec, args, gate_policy=gate_policy, context=ctx)
         if spec.gate is not None:
             gates_checked.append(spec.gate)
 
@@ -194,16 +258,45 @@ def execute_codemode(
             raise CodeModeInputError(f"calls[{index}].credential_refs must be a list of strings")
         sealed_slice: dict[str, str] = {}
         for ref in cred_refs:
+            if ref not in spec.allowed_credentials:
+                raise GateDeniedError(f"tool '{spec.name}' is not permitted to access credential '{ref}'")
             if ref not in vault:
                 raise GateDeniedError(f"sealed credential '{ref}' not available")
             sealed_slice[ref] = vault[ref]
 
-        raw_result = spec.handler(args, sealed_slice)
-        results.append({
-            "tool": tool_name,
-            "ok": True,
-            "output": _scrub_secrets(raw_result, vault),
-        })
+        total_batch_cost += spec.default_cost_usd
+        prepared.append((spec, args, sealed_slice))
+
+    max_daily = gate_policy.get("max_daily_cost_usd") if isinstance(gate_policy, dict) else None
+    if not finite_non_negative(max_daily):
+        raise GateDeniedError("gates.v1: max_daily_cost_usd must be finite and non-negative")
+    if total_batch_cost > 0:
+        if ctx.spend_ledger is None:
+            raise GateDeniedError("gates.v1: spend_ledger required for non-zero cost batch")
+        ctx.spend_ledger.reserve(total_batch_cost, max_daily_cost_usd=max_daily)
+
+    # Pass 2: execute authorized calls; catch handler errors and return scrubbed partial receipt.
+    results: list[dict[str, Any]] = []
+    for spec, args, sealed_slice in prepared:
+        try:
+            raw_result = spec.handler(args, sealed_slice)
+            results.append({
+                "tool": spec.name,
+                "ok": True,
+                "output": _scrub_secrets(raw_result, vault),
+            })
+        except Exception as exc:
+            results.append({
+                "tool": spec.name,
+                "ok": False,
+                "error": _scrub_secrets(str(exc), vault),
+            })
+            return {
+                "ok": False,
+                "sealed_credentials": True,
+                "gates_checked": gates_checked,
+                "results": results,
+            }
 
     return {
         "ok": True,
@@ -235,9 +328,21 @@ def codemode_tool_definitions() -> list[dict[str, Any]]:
                 "type": "object",
                 "required": ["calls"],
                 "properties": {
-                    "calls": {"type": "array", "minItems": 1, "maxItems": 20},
-                    "approval_tokens": {"type": "object"},
-                    "untrusted_input": {"type": "boolean"},
+                    "calls": {
+                        "type": "array",
+                        "minItems": 1,
+                        "maxItems": 20,
+                        "items": {
+                            "type": "object",
+                            "required": ["tool"],
+                            "properties": {
+                                "tool": {"type": "string"},
+                                "args": {"type": "object"},
+                                "credential_refs": {"type": "array", "items": {"type": "string"}},
+                            },
+                            "additionalProperties": False,
+                        },
+                    },
                 },
                 "additionalProperties": False,
             },
@@ -249,13 +354,22 @@ def _jsonrpc_error(req_id: Any, code: int, message: str) -> dict[str, Any]:
     return {"jsonrpc": "2.0", "id": req_id, "error": {"code": code, "message": message}}
 
 
+def _tool_result(payload: Any, *, is_error: bool) -> dict[str, Any]:
+    return {
+        "content": [{"type": "text", "text": json.dumps(payload, sort_keys=True)}],
+        "structuredContent": payload,
+        "isError": is_error,
+    }
+
+
 def handle_mcp_request(
     payload: dict[str, Any] | str | bytes,
     *,
     registry: ToolRegistry,
     gate_policy: dict[str, Any],
     credential_vault: dict[str, str] | None = None,
-) -> dict[str, Any]:
+    context: ExecutionContext | None = None,
+) -> dict[str, Any] | None:
     """Stateless HTTP MCP (2026-07-28) JSON-RPC 2.0 handler with zero session state."""
     if isinstance(payload, (str, bytes)):
         try:
@@ -267,30 +381,47 @@ def handle_mcp_request(
         except Exception as exc:
             return _jsonrpc_error(None, -32700, f"Parse error: {exc}")
     elif isinstance(payload, dict):
-        if _has_non_finite(payload):
-            return _jsonrpc_error(None, -32600, "Invalid Request: non-finite number")
         data = payload
     else:
         return _jsonrpc_error(None, -32600, "Invalid Request")
 
+    if not isinstance(data, dict) or _has_non_finite(data):
+        return _jsonrpc_error(None, -32600, "Invalid Request")
+
+    has_id = "id" in data
     req_id = data.get("id")
-    if isinstance(req_id, bool) or (req_id is not None and not isinstance(req_id, (str, int))):
+    if has_id and (isinstance(req_id, bool) or (req_id is not None and not isinstance(req_id, (str, int)))):
         return _jsonrpc_error(None, -32600, "Invalid Request: bad id")
     if data.get("jsonrpc") != "2.0" or not isinstance(data.get("method"), str):
         return _jsonrpc_error(req_id, -32600, "Invalid Request")
+    if not has_id:
+        return None
 
     method = data["method"]
-    params = data.get("params") or {}
-    if not isinstance(params, dict):
-        return _jsonrpc_error(req_id, -32602, "Invalid params")
+    if "params" in data:
+        if not isinstance(data["params"], dict):
+            return _jsonrpc_error(req_id, -32602, "Invalid params")
+        params = data["params"]
+    else:
+        params = {}
 
+    if method == "server/discover":
+        return {
+            "jsonrpc": "2.0",
+            "id": req_id,
+            "result": {
+                "protocolVersion": MCP_PROTOCOL_VERSION,
+                "capabilities": {"tools": {"listChanged": False}},
+                "serverInfo": {"name": "shipyard-codemode", "version": "0.6.0"},
+                "tools": codemode_tool_definitions(),
+            },
+        }
     if method == "initialize":
         return {
             "jsonrpc": "2.0",
             "id": req_id,
             "result": {
                 "protocolVersion": MCP_PROTOCOL_VERSION,
-                "stateless": True,
                 "capabilities": {"tools": {"listChanged": False}},
                 "serverInfo": {"name": "shipyard-codemode", "version": "0.6.0"},
             },
@@ -303,7 +434,9 @@ def handle_mcp_request(
         }
     if method == "tools/call":
         name = params.get("name")
-        arguments = params.get("arguments") or {}
+        arguments = params.get("arguments")
+        if arguments is None:
+            arguments = {}
         if not isinstance(name, str) or not isinstance(arguments, dict):
             return _jsonrpc_error(req_id, -32602, "Invalid tools/call params")
         try:
@@ -312,19 +445,27 @@ def handle_mcp_request(
                     arguments.get("query", ""),
                     limit=arguments.get("limit", 10),
                 )
-                return {"jsonrpc": "2.0", "id": req_id, "result": {"content": items, "isError": False}}
+                return {"jsonrpc": "2.0", "id": req_id, "result": _tool_result({"tools": items}, is_error=False)}
             if name == "execute":
                 receipt = execute_codemode(
                     arguments.get("calls"),  # type: ignore[arg-type]
                     registry=registry,
                     gate_policy=gate_policy,
                     credential_vault=credential_vault,
-                    approval_tokens=arguments.get("approval_tokens"),
-                    untrusted_input=bool(arguments.get("untrusted_input", False)),
+                    context=context,
                 )
-                return {"jsonrpc": "2.0", "id": req_id, "result": {"content": receipt, "isError": False}}
+                return {
+                    "jsonrpc": "2.0",
+                    "id": req_id,
+                    "result": _tool_result(receipt, is_error=not receipt["ok"]),
+                }
             return _jsonrpc_error(req_id, -32602, f"Unknown tool: {name}")
         except (CodeModeInputError, GateDeniedError) as exc:
-            return {"jsonrpc": "2.0", "id": req_id, "result": {"content": {"error": str(exc)}, "isError": True}}
+            vault = dict(credential_vault or {})
+            return {
+                "jsonrpc": "2.0",
+                "id": req_id,
+                "result": _tool_result({"error": _scrub_secrets(str(exc), vault)}, is_error=True),
+            }
 
     return _jsonrpc_error(req_id, -32601, f"Method not found: {method}")
