@@ -9,6 +9,7 @@ import json
 import math
 import re
 import threading
+import uuid
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Any, Callable, Protocol
@@ -27,6 +28,7 @@ SUPPORTED_SCHEMA_KEYWORDS = frozenset({
     "const",
     "enum",
     "minLength",
+    "maxLength",
     "pattern",
     "minimum",
     "maximum",
@@ -65,8 +67,11 @@ class SpendLedgerProtocol(Protocol):
 
 @dataclass(frozen=True)
 class ApprovalRequest:
-    """Immutable approval request bound to deterministic batch digest, call index, and args."""
+    """Immutable approval request bound to request_id, batch_digest, call_index, principal, and args."""
 
+    request_id: str
+    principal: str
+    expires_at: str | None
     gate: str
     tool_name: str
     args: dict[str, Any]
@@ -117,6 +122,8 @@ class ExecutionContext:
     """Trusted server-side execution context (never supplied by the MCP client)."""
 
     untrusted_input: bool = True
+    principal: str = "anonymous"
+    expires_at: str | None = None
     approval_verifier: Callable[[ApprovalRequest], bool] | None = None
     spend_ledger: SpendLedgerProtocol | None = None
     utc_day: str | None = None
@@ -132,6 +139,12 @@ def _validate_supported_schema(schema: Any, where: str = "parameters", depth: in
         raise CodeModeInputError(f"{where}: unsupported schema keywords: {', '.join(sorted(unsupported))}")
     if "additionalProperties" in schema and not isinstance(schema["additionalProperties"], bool):
         raise CodeModeInputError(f"{where}: schema-valued additionalProperties is not supported")
+    for int_kw in ("minLength", "maxLength", "minItems", "maxItems"):
+        if int_kw in schema and (isinstance(schema[int_kw], bool) or not isinstance(schema[int_kw], int) or schema[int_kw] < 0):
+            raise CodeModeInputError(f"{where}: {int_kw} must be a non-negative integer")
+    for num_kw in ("minimum", "maximum"):
+        if num_kw in schema and not _is_finite_number(schema[num_kw]):
+            raise CodeModeInputError(f"{where}: {num_kw} must be a finite number")
     if "pattern" in schema:
         if not isinstance(schema["pattern"], str):
             raise CodeModeInputError(f"{where}: pattern must be a string")
@@ -160,8 +173,12 @@ class ToolRegistry:
             raise CodeModeInputError("tool name must be non-empty")
         if spec.name in self._tools:
             raise CodeModeInputError(f"duplicate tool registration: {spec.name}")
-        if inspect.iscoroutinefunction(spec.handler):
-            raise CodeModeInputError(f"async handler is not supported for tool '{spec.name}'")
+        if inspect.iscoroutinefunction(spec.handler) or inspect.isgeneratorfunction(spec.handler):
+            raise CodeModeInputError(f"async/generator handler is not supported for tool '{spec.name}'")
+        if not isinstance(spec.allowed_credentials, tuple) or any(
+            not isinstance(c, str) or not c.strip() for c in spec.allowed_credentials
+        ):
+            raise CodeModeInputError(f"allowed_credentials for '{spec.name}' must be a tuple of non-empty strings")
         _validate_supported_schema(spec.parameters, f"{spec.name}.parameters")
         if spec.gate is not None and spec.gate not in VALID_HUMAN_GATES:
             raise CodeModeInputError(f"unknown gate category: {spec.gate}")
@@ -240,8 +257,8 @@ def _validate_vault(vault: dict[str, str] | None) -> dict[str, str]:
 def _scrub_secrets(value: Any, vault: dict[str, str], depth: int = 0) -> Any:
     if depth > MAX_JSON_DEPTH:
         raise CodeModeInputError("output nesting depth exceeds maximum")
-    if inspect.isawaitable(value):
-        raise CodeModeInputError("awaitable output is not supported")
+    if inspect.isawaitable(value) or inspect.isgenerator(value):
+        raise CodeModeInputError("awaitable/generator output is not supported")
     secrets = sorted(vault.values(), key=len, reverse=True)
     if isinstance(value, str):
         redacted = value
@@ -314,6 +331,8 @@ def _validate_against_schema(value: Any, schema: dict[str, Any], where: str = "a
     if isinstance(value, str):
         if len(value) < schema.get("minLength", 0):
             raise CodeModeInputError(f"{where}: string too short")
+        if "maxLength" in schema and len(value) > schema["maxLength"]:
+            raise CodeModeInputError(f"{where}: string too long")
         if "pattern" in schema and not re.search(schema["pattern"], value):
             raise CodeModeInputError(f"{where}: pattern mismatch")
 
@@ -359,6 +378,7 @@ def check_gates(
     spec: ToolSpec,
     args: dict[str, Any],
     *,
+    request_id: str,
     args_sha256: str,
     call_index: int,
     batch_digest: str,
@@ -389,6 +409,9 @@ def check_gates(
             raise GateDeniedError(f"gates.v1: human_gates.{gate_name} must be boolean")
         if gate_flag is True:
             approval_req = ApprovalRequest(
+                request_id=request_id,
+                principal=context.principal,
+                expires_at=context.expires_at,
                 gate=gate_name,
                 tool_name=spec.name,
                 args=copy.deepcopy(args),
@@ -423,6 +446,7 @@ def execute_codemode(
     batch_digest = hashlib.sha256(
         json.dumps(calls_copy, sort_keys=True, allow_nan=False).encode("utf-8")
     ).hexdigest()
+    request_id = uuid.uuid4().hex
     ctx = context if context is not None else ExecutionContext(untrusted_input=True)
     vault = _validate_vault(credential_vault)
     day = ctx.utc_day or datetime.now(timezone.utc).date().isoformat()
@@ -458,6 +482,7 @@ def execute_codemode(
         checked = check_gates(
             spec,
             args,
+            request_id=request_id,
             args_sha256=args_digest,
             call_index=index,
             batch_digest=batch_digest,
@@ -475,11 +500,17 @@ def execute_codemode(
     if total_batch_cost > 0:
         if ctx.spend_ledger is None:
             raise GateDeniedError("gates.v1: spend_ledger required for non-zero cost batch")
-        ctx.spend_ledger.reserve(day, total_batch_cost, max_daily_cost_usd=max_daily)
+        reserved = ctx.spend_ledger.reserve(day, total_batch_cost, max_daily_cost_usd=max_daily)
+        if inspect.isawaitable(reserved):
+            if hasattr(reserved, "close"):
+                reserved.close()
+            raise GateDeniedError("gates.v1: async spend_ledger is not supported")
+        if not finite_non_negative(reserved) or reserved < total_batch_cost or reserved > max_daily:
+            raise GateDeniedError("gates.v1: spend_ledger reservation failed or out of bounds")
 
     # Pass 2: execute authorized calls; isolate handler execution from output serialization.
     results: list[dict[str, Any]] = []
-    for spec, args, sealed_slice in prepared:
+    for idx, (spec, args, sealed_slice) in enumerate(prepared):
         try:
             raw_result = spec.handler(args, sealed_slice)
         except Exception as exc:
@@ -495,26 +526,46 @@ def execute_codemode(
                 "ok": False,
                 "error": err_msg,
             })
+            for rem_spec, _, _ in prepared[idx + 1:]:
+                results.append({
+                    "tool": rem_spec.name,
+                    "attempted": False,
+                    "executed": False,
+                    "completed": False,
+                    "ok": False,
+                    "error": "skipped after earlier failure",
+                })
             return {
                 "ok": False,
+                "request_id": request_id,
                 "batch_digest": batch_digest,
                 "sealed_credentials": True,
                 "gates_checked": gates_checked,
                 "results": results,
             }
-        if inspect.isawaitable(raw_result):
+        if inspect.isawaitable(raw_result) or inspect.isgenerator(raw_result):
             if hasattr(raw_result, "close"):
                 raw_result.close()
             results.append({
                 "tool": spec.name,
                 "attempted": True,
-                "executed": False,
+                "executed": "unknown",
                 "completed": False,
                 "ok": False,
-                "error": "async handler output is not supported",
+                "error": "async/generator handler output is not supported",
             })
+            for rem_spec, _, _ in prepared[idx + 1:]:
+                results.append({
+                    "tool": rem_spec.name,
+                    "attempted": False,
+                    "executed": False,
+                    "completed": False,
+                    "ok": False,
+                    "error": "skipped after earlier failure",
+                })
             return {
                 "ok": False,
+                "request_id": request_id,
                 "batch_digest": batch_digest,
                 "sealed_credentials": True,
                 "gates_checked": gates_checked,
@@ -532,8 +583,18 @@ def execute_codemode(
                 "ok": False,
                 "error": "executed, output unavailable or non-JSON",
             })
+            for rem_spec, _, _ in prepared[idx + 1:]:
+                results.append({
+                    "tool": rem_spec.name,
+                    "attempted": False,
+                    "executed": False,
+                    "completed": False,
+                    "ok": False,
+                    "error": "skipped after earlier failure",
+                })
             return {
                 "ok": False,
+                "request_id": request_id,
                 "batch_digest": batch_digest,
                 "sealed_credentials": True,
                 "gates_checked": gates_checked,
@@ -550,6 +611,7 @@ def execute_codemode(
 
     return {
         "ok": True,
+        "request_id": request_id,
         "batch_digest": batch_digest,
         "sealed_credentials": True,
         "gates_checked": gates_checked,
@@ -624,7 +686,11 @@ def handle_mcp_request(
     credential_vault: dict[str, str] | None = None,
     context: ExecutionContext | None = None,
 ) -> dict[str, Any] | None:
-    """Stateless HTTP MCP (2026-07-28) JSON-RPC 2.0 handler with zero session state."""
+    """In-process Stateless HTTP MCP (2026-07-28) JSON-RPC 2.0 handler.
+
+    HTTP transport adapters must enforce request body size limits, authentication,
+    and MCP-Protocol-Version header consistency before forwarding to this handler.
+    """
     req_id: Any = None
     try:
         validated_vault = _validate_vault(credential_vault)

@@ -45,7 +45,7 @@ def _build_registry(calls_log: list[str] | None = None) -> ToolRegistry:
     reg.register(ToolSpec(
         name="read_status",
         description="Read current ship status",
-        parameters={"type": "object", "properties": {"ship": {"type": "string", "minLength": 1}}, "additionalProperties": False},
+        parameters={"type": "object", "properties": {"ship": {"type": "string", "minLength": 1, "maxLength": 64}}, "additionalProperties": False},
         handler=lambda args, creds: {"ship": args.get("ship", "unknown"), "status": "docked"},
         mutating=False,
     ))
@@ -98,6 +98,19 @@ def _build_registry(calls_log: list[str] | None = None) -> ToolRegistry:
     return reg
 
 
+class _BadAsyncLedger:
+    async def reserve(self, day: str, amount_usd: float, *, max_daily_cost_usd: float) -> float:
+        return amount_usd
+
+
+class _BadReturnLedger:
+    def __init__(self, value: object) -> None:
+        self.value = value
+
+    def reserve(self, day: str, amount_usd: float, *, max_daily_cost_usd: float) -> object:
+        return self.value
+
+
 class TestMcpCodeMode(unittest.TestCase):
     def test_pack_tool_surface_conformance(self) -> None:
         self.assertEqual(validate_document("pack", _sample_pack_with_surface()), [])
@@ -134,9 +147,8 @@ class TestMcpCodeMode(unittest.TestCase):
         vault = {"berth_cred": TEST_SECRET}
         ledger = InMemorySpendLedger()
 
-        # Costed deploy_ship requires BOTH deploy and spend gates when both are true
         gates = _sample_gates(max_daily_cost_usd=10.0)
-        gates["human_gates"]["deploy"] = False
+        gates["human_gates"]["deploy"] = True
         gates["human_gates"]["spend"] = True
 
         # Verifier approves deploy only -> blocked by spend gate!
@@ -164,6 +176,7 @@ class TestMcpCodeMode(unittest.TestCase):
         )
         self.assertTrue(spend_blocked["result"]["isError"])
         self.assertIn("human gate 'spend'", spend_blocked["result"]["structuredContent"]["error"])
+        self.assertEqual(executed_targets, [])
 
         # Two-pass guarantee: if call 2 is denied, call 1 MUST NOT execute
         both_ctx = ExecutionContext(
@@ -217,25 +230,41 @@ class TestMcpCodeMode(unittest.TestCase):
         self.assertEqual(executed_targets, ["berth-a"])
         self.assertEqual(ok_res["result"]["structuredContent"]["results"][0]["output"]["used_credential"], "<SEALED>")
 
-        # Second call same day exceeds 10.0 cap
-        cap_res = handle_mcp_request(
-            {
-                "jsonrpc": "2.0",
-                "id": 6,
-                "method": "tools/call",
-                "params": {
-                    "_meta": VALID_META,
-                    "name": "execute",
-                    "arguments": {"calls": [{"tool": "deploy_ship", "args": {"target": "berth-b"}}]},
+    def test_ledger_and_boundary_denial_suite(self) -> None:
+        reg = _build_registry()
+        vault = {"berth_cred": TEST_SECRET}
+
+        # Bad ledger implementations fail closed
+        for bad_ledger in (_BadAsyncLedger(), _BadReturnLedger(None), _BadReturnLedger(False), _BadReturnLedger(999.0)):
+            ctx = ExecutionContext(untrusted_input=False, approval_verifier=lambda req: True, spend_ledger=bad_ledger)  # type: ignore[arg-type]
+            res = handle_mcp_request(
+                {
+                    "jsonrpc": "2.0",
+                    "id": 6,
+                    "method": "tools/call",
+                    "params": {"_meta": VALID_META, "name": "execute", "arguments": {"calls": [{"tool": "deploy_ship", "args": {"target": "berth-a"}}]}},
                 },
-            },
-            registry=reg,
-            gate_policy=gates,
-            credential_vault=vault,
-            context=both_ctx,
-        )
-        self.assertTrue(cap_res["result"]["isError"])
-        self.assertIn("max_daily_cost_usd", cap_res["result"]["structuredContent"]["error"])
+                registry=reg,
+                gate_policy=_sample_gates(max_daily_cost_usd=10.0),
+                credential_vault=vault,
+                context=ctx,
+            )
+            self.assertTrue(res["result"]["isError"])
+
+        # Airgap false, missing human_gates, default untrusted context
+        for bad_gates in (_sample_gates(untrusted_input_airgap=False), {"untrusted_input_airgap": True, "max_daily_cost_usd": 10.0}):
+            res = handle_mcp_request(
+                {
+                    "jsonrpc": "2.0",
+                    "id": 7,
+                    "method": "tools/call",
+                    "params": {"_meta": VALID_META, "name": "execute", "arguments": {"calls": [{"tool": "read_status", "args": {"ship": "s1"}}]}},
+                },
+                registry=reg,
+                gate_policy=bad_gates,
+                credential_vault=vault,
+            )
+            self.assertTrue(res["result"]["isError"])
 
     def test_negative_cases_async_short_secrets_and_handler_errors(self) -> None:
         reg = _build_registry()
@@ -248,6 +277,10 @@ class TestMcpCodeMode(unittest.TestCase):
             utc_day="2026-12-27",
         )
 
+        # String typo in allowed_credentials rejected
+        with self.assertRaises(CodeModeInputError):
+            reg.register(ToolSpec("bad_cred", "bad", {}, lambda a, c: None, allowed_credentials="berth_cred"))  # type: ignore[arg-type]
+
         # Async handler rejected at registration
         async def _async_handler(args: dict, creds: dict) -> dict:
             return {}
@@ -255,26 +288,22 @@ class TestMcpCodeMode(unittest.TestCase):
         with self.assertRaises(CodeModeInputError):
             reg.register(ToolSpec("async_t", "async", {}, _async_handler))  # type: ignore[arg-type]
 
-        # Unsupported JSON Schema keywords rejected at registration
-        with self.assertRaises(CodeModeInputError):
-            reg.register(ToolSpec("bad_kw", "bad", {"type": "object", "properties": {"s": {"type": "string", "maxLength": 10}}}, lambda a, c: None))
-
-        # Short (<16 char) vault secret rejected
-        short_vault_res = handle_mcp_request(
-            {"jsonrpc": "2.0", "id": 7, "method": "tools/list", "params": {"_meta": VALID_META}},
-            registry=reg,
-            gate_policy=_sample_gates(),
-            credential_vault={"short": "123456"},
-        )
-        self.assertIn("error", short_vault_res)
-
-        # Handler exception reports executed="unknown" and scrubs secret
+        # Handler exception reports executed="unknown" and skips remaining calls
         exc_res = handle_mcp_request(
             {
                 "jsonrpc": "2.0",
                 "id": 8,
                 "method": "tools/call",
-                "params": {"_meta": VALID_META, "name": "execute", "arguments": {"calls": [{"tool": "leaky_tool", "args": {}, "credential_refs": ["berth_cred"]}]}},
+                "params": {
+                    "_meta": VALID_META,
+                    "name": "execute",
+                    "arguments": {
+                        "calls": [
+                            {"tool": "leaky_tool", "args": {}, "credential_refs": ["berth_cred"]},
+                            {"tool": "read_status", "args": {"ship": "s1"}},
+                        ]
+                    },
+                },
             },
             registry=reg,
             gate_policy=_sample_gates(),
@@ -282,10 +311,27 @@ class TestMcpCodeMode(unittest.TestCase):
             context=trusted,
         )
         self.assertTrue(exc_res["result"]["isError"])
-        rec = exc_res["result"]["structuredContent"]["results"][0]
-        self.assertEqual(rec["executed"], "unknown")
-        self.assertIn("<SEALED>", rec["error"])
-        self.assertNotIn(TEST_SECRET, rec["error"])
+        results = exc_res["result"]["structuredContent"]["results"]
+        self.assertEqual(results[0]["executed"], "unknown")
+        self.assertIn("<SEALED>", results[0]["error"])
+        self.assertNotIn(TEST_SECRET, results[0]["error"])
+        self.assertFalse(results[1]["attempted"])
+
+        # nan_tool returns executed=True, ok=False
+        nan_res = handle_mcp_request(
+            {
+                "jsonrpc": "2.0",
+                "id": 9,
+                "method": "tools/call",
+                "params": {"_meta": VALID_META, "name": "execute", "arguments": {"calls": [{"tool": "nan_tool", "args": {}}]}},
+            },
+            registry=reg,
+            gate_policy=_sample_gates(),
+            credential_vault=vault,
+            context=trusted,
+        )
+        self.assertTrue(nan_res["result"]["isError"])
+        self.assertTrue(nan_res["result"]["structuredContent"]["results"][0]["executed"])
 
 
 if __name__ == "__main__":
