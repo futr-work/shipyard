@@ -416,6 +416,7 @@ class TestMcpCodeMode(unittest.TestCase):
             parameters={"type": "object", "properties": {}, "additionalProperties": False},
             handler=lambda a, c: {
                 "basic": "Basic " + base64.b64encode(f"user:{TEST_SECRET}".encode()).decode(),
+                "url_b64": base64.urlsafe_b64encode(f"https://user:{TEST_SECRET}@host".encode()).decode(),
                 "hex_upper": TEST_SECRET.encode().hex().upper(),
                 "num": int(numeric_secret),
             },
@@ -437,6 +438,7 @@ class TestMcpCodeMode(unittest.TestCase):
         self.assertFalse(enc_res["result"]["isError"])
         enc_out = enc_res["result"]["structuredContent"]["results"][0]["output"]
         self.assertNotIn(base64.b64encode(f"user:{TEST_SECRET}".encode()).decode(), enc_out["basic"])
+        self.assertIn("<SEALED>", enc_out["url_b64"])
         self.assertEqual(enc_out["hex_upper"], "<SEALED>")
         self.assertEqual(enc_out["num"], "<SEALED>")
 

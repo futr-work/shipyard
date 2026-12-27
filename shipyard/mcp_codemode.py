@@ -394,7 +394,7 @@ def _secret_variants(vault: dict[str, str]) -> list[str]:
             for enc in (base64.b64encode, base64.urlsafe_b64encode):
                 core = enc(padded).decode("ascii")[prefix_chars:].rstrip("=")
                 # Trim trailing base64 char if partial-byte boundary differs when embedded
-                if offset == 0 and len(raw_bytes) % 3 != 0 and len(core) > 1:
+                if (offset + len(raw_bytes)) % 3 != 0 and len(core) > 1:
                     core_stable = core[:-1]
                 else:
                     core_stable = core
@@ -693,6 +693,7 @@ def execute_codemode(
         receipt: dict[str, Any] = {
             "ok": ok,
             "request_id": request_id,
+            "principal": ctx.principal,
             "batch_digest": batch_digest,
             "redaction": "best_effort",
             "gates_checked": gates_checked,
