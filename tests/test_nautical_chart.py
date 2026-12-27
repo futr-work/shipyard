@@ -82,6 +82,7 @@ class TestNauticalChart(unittest.TestCase):
         self.assertEqual(chart["schema_version"], CHART_SCHEMA_VERSION)
         self.assertEqual(chart["authority"], "read_only")
         self.assertEqual(chart["layers"], list(CHART_LAYERS))
+        self.assertEqual(chart["dropped_signals"], 0)
 
         present_layers = {f["properties"]["layer"] for f in chart["features"]}
         self.assertEqual(present_layers, set(CHART_LAYERS))
@@ -89,16 +90,29 @@ class TestNauticalChart(unittest.TestCase):
         hazard = next(f for f in chart["features"] if f["properties"]["layer"] == "hazard")
         self.assertTrue(hazard["properties"]["untrusted_data"])
 
-    def test_fail_closed_on_invalid_projection_or_non_finite(self) -> None:
+    def test_poisoned_radar_rows_dropped_individually_without_breaking_chart(self) -> None:
+        snap = _sample_snapshot()
+        bad_nan = dict(snap["radar"][0], signal_id="sig-nan", score=float("nan"))
+        bad_inf = dict(snap["radar"][0], signal_id="sig-inf", score=float("inf"))
+        bad_big = dict(snap["radar"][0], signal_id="sig-big", score=10**400)
+        snap["radar"] = [bad_nan, bad_inf, bad_big, snap["radar"][0]]
+
+        chart = build_nautical_chart(snap)
+        self.assertEqual(validate_nautical_chart(chart), [])
+        self.assertEqual(chart["dropped_signals"], 3)
+        hazards = [f for f in chart["features"] if f["properties"]["layer"] == "hazard"]
+        self.assertEqual([h["properties"]["signal_id"] for h in hazards], ["sig-1"])
+        json.dumps(chart, allow_nan=False)
+
+    def test_validator_rejects_bad_projection_nan_coords_and_duplicate_ids(self) -> None:
         bad_snap = _sample_snapshot()
         bad_snap["projection"]["schema_version"] = "wrong"
         with self.assertRaises(ValueError):
             build_nautical_chart(bad_snap)
 
-        nan_snap = _sample_snapshot()
-        nan_snap["radar"][0]["score"] = float("nan")
-        with self.assertRaises(ValueError):
-            build_nautical_chart(nan_snap)
+        chart = build_nautical_chart(_sample_snapshot())
+        chart["features"][0]["geometry"]["coordinates"] = [float("nan"), 0.0]
+        self.assertTrue(validate_nautical_chart(chart))
 
     def test_collect_bridge_snapshot_to_chart_roundtrip(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

@@ -10,7 +10,7 @@ from typing import Any
 
 from .config import load_config
 from .logbook import Logbook
-from .nautical_chart import build_nautical_chart
+from .nautical_chart import build_nautical_chart, validate_nautical_chart
 from .projection import build_projection, radar_records, wake_course
 
 UI_DIR = Path(__file__).resolve().parent / "bridge_ui"
@@ -122,9 +122,16 @@ def serve_bridge(
                 self._send(200, json.dumps(snap, indent=2).encode("utf-8"), "application/json; charset=utf-8")
                 return
             if path == "/api/bridge/chart.geojson":
-                snap = collect_bridge_snapshot(resolved_root, config_path)
-                chart = build_nautical_chart(snap)
-                self._send(200, json.dumps(chart, indent=2).encode("utf-8"), "application/geo+json; charset=utf-8")
+                try:
+                    snap = collect_bridge_snapshot(resolved_root, config_path)
+                    chart = build_nautical_chart(snap)
+                    if validate_nautical_chart(chart):
+                        raise ValueError("invalid chart document")
+                    body = json.dumps(chart, indent=2, allow_nan=False).encode("utf-8")
+                    self._send(200, body, "application/geo+json; charset=utf-8")
+                except Exception:
+                    err = json.dumps({"ok": False, "error": "chart unavailable"}).encode("utf-8")
+                    self._send(500, err, "application/json; charset=utf-8")
                 return
             rel = "index.html" if path in {"/", ""} else path.lstrip("/")
             target = (UI_DIR / rel).resolve()
