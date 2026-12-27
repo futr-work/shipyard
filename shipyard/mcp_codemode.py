@@ -524,14 +524,6 @@ def execute_codemode(
         _validate_against_schema(args, spec.parameters, f"calls[{index}].args")
 
         cred_refs = tuple(call.get("credential_refs", []))
-        sealed_slice: dict[str, str] = {}
-        for ref in cred_refs:
-            if ref not in spec.allowed_credentials:
-                raise GateDeniedError(f"calls[{index}]: tool is not permitted to access credential '{ref}'")
-            if ref not in vault:
-                raise GateDeniedError(f"calls[{index}]: sealed credential '{ref}' not available")
-            sealed_slice[ref] = vault[ref]
-
         is_privileged = spec.mutating or spec.gate is not None or spec.default_cost_usd > 0 or bool(cred_refs)
         if is_privileged:
             if ctx.untrusted_input is not False:
@@ -539,6 +531,20 @@ def execute_codemode(
                     f"gates.v1: untrusted input cannot trigger mutating/gated/credentialed call (batch_digest={batch_digest})"
                 )
             _check_context_not_expired(ctx)
+        if (spec.mutating or spec.gate is not None or spec.default_cost_usd > 0) and (
+            not isinstance(idempotency_key, str) or not idempotency_key.strip() or ctx.idempotency_store is None
+        ):
+            raise CodeModeInputError(
+                "mutating, gated, or costed calls require idempotency_key and server idempotency_store"
+            )
+
+        sealed_slice: dict[str, str] = {}
+        for ref in cred_refs:
+            if ref not in spec.allowed_credentials:
+                raise GateDeniedError(f"calls[{index}]: tool is not permitted to access credential '{ref}'")
+            if ref not in vault:
+                raise GateDeniedError(f"calls[{index}]: sealed credential '{ref}' not available")
+            sealed_slice[ref] = vault[ref]
 
         args_digest = hashlib.sha256(json.dumps(args, sort_keys=True, allow_nan=False).encode("utf-8")).hexdigest()
         approval_reqs: list[ApprovalRequest] = []
