@@ -604,14 +604,21 @@ def execute_codemode(
                     )
     except Exception:
         if reserved_cost > 0 and ctx.spend_ledger is not None:
-            ctx.spend_ledger.release(day, reserved_cost)
+            try:
+                ctx.spend_ledger.release(day, reserved_cost)
+            except Exception:
+                pass
         if idem_started and idempotency_key is not None and ctx.idempotency_store is not None:
-            ctx.idempotency_store.abort(ctx.principal, idempotency_key, batch_digest)
+            try:
+                ctx.idempotency_store.abort(ctx.principal, idempotency_key, batch_digest)
+            except Exception:
+                pass
         raise
 
     # Pass 2: Execute authorized calls; release cost of unattempted steps on early stop.
     results: list[dict[str, Any]] = []
     batch_secrets = {k: v for _, _, slice_d, _, _ in prepared for k, v in slice_d.items()}
+    spend_release_failed = False
 
     def _finish_receipt(ok: bool) -> dict[str, Any]:
         receipt: dict[str, Any] = {
@@ -622,6 +629,8 @@ def execute_codemode(
             "gates_checked": gates_checked,
             "results": results,
         }
+        if spend_release_failed:
+            receipt["spend_release_failed"] = True
         if idem_started and idempotency_key is not None and ctx.idempotency_store is not None:
             try:
                 ctx.idempotency_store.complete(ctx.principal, idempotency_key, receipt)
@@ -630,6 +639,7 @@ def execute_codemode(
         return receipt
 
     def _skip_remaining(start_idx: int) -> None:
+        nonlocal spend_release_failed
         unattempted_cost = 0.0
         for rem_spec, _, _, _, _ in prepared[start_idx:]:
             unattempted_cost += rem_spec.default_cost_usd
@@ -642,7 +652,10 @@ def execute_codemode(
                 "error": "skipped after earlier failure",
             })
         if unattempted_cost > 0 and ctx.spend_ledger is not None:
-            ctx.spend_ledger.release(day, unattempted_cost)
+            try:
+                ctx.spend_ledger.release(day, unattempted_cost)
+            except Exception:
+                spend_release_failed = True
 
     for idx, (spec, args, sealed_slice, _, is_privileged) in enumerate(prepared):
         if is_privileged:
@@ -651,22 +664,19 @@ def execute_codemode(
             except GateDeniedError:
                 if idx == 0:
                     if reserved_cost > 0 and ctx.spend_ledger is not None:
-                        ctx.spend_ledger.release(day, reserved_cost)
+                        try:
+                            ctx.spend_ledger.release(day, reserved_cost)
+                        except Exception:
+                            pass
                     if idem_started and idempotency_key is not None and ctx.idempotency_store is not None:
-                        ctx.idempotency_store.abort(ctx.principal, idempotency_key, batch_digest)
+                        try:
+                            ctx.idempotency_store.abort(ctx.principal, idempotency_key, batch_digest)
+                        except Exception:
+                            pass
                     raise
-                results.append({
-                    "tool": spec.name,
-                    "attempted": False,
-                    "executed": False,
-                    "completed": False,
-                    "ok": False,
-                    "error": "approval context expired before step",
-                })
+                first_skipped = len(results)
                 _skip_remaining(idx)
-                results.pop()  # avoid double-counting current unattempted step
-                if spec.default_cost_usd > 0 and ctx.spend_ledger is not None:
-                    ctx.spend_ledger.release(day, spec.default_cost_usd)
+                results[first_skipped]["error"] = "approval context expired before step"
                 return _finish_receipt(ok=False)
         try:
             raw_result = spec.handler(copy.deepcopy(args), dict(sealed_slice))

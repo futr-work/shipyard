@@ -269,6 +269,112 @@ class TestMcpCodeMode(unittest.TestCase):
         self.assertFalse(partial["result"]["structuredContent"]["results"][1]["attempted"])
         self.assertEqual(ledger._spent_by_day.get("2026-12-28", 0.0), 0.0)
 
+    def test_airgap_redaction_and_three_step_mid_batch_expiry(self) -> None:
+        vault = {"berth_cred": TEST_SECRET}
+        ledger = InMemorySpendLedger()
+        reg = _build_registry()
+
+        # 1. Default untrusted context denies mutating/credentialed call
+        untrusted = handle_mcp_request(
+            {
+                "jsonrpc": "2.0",
+                "id": 6,
+                "method": "tools/call",
+                "params": {"_meta": VALID_META, "name": "execute", "arguments": {"calls": [{"tool": "read_authed", "args": {}, "credential_refs": ["berth_cred"]}]}},
+            },
+            registry=reg,
+            gate_policy=_sample_gates(),
+            credential_vault=vault,
+        )
+        self.assertTrue(untrusted["result"]["isError"])
+        self.assertIn("untrusted input", untrusted["result"]["structuredContent"]["error"])
+
+        # 2. read_authed scrubs base64-encoded secret
+        ctx = ExecutionContext(
+            untrusted_input=False,
+            principal="operator-1",
+            expires_at=FUTURE_EXPIRY,
+            approval_verifier=lambda req: True,
+            spend_ledger=ledger,
+            utc_day="2026-12-29",
+        )
+        b64_res = handle_mcp_request(
+            {
+                "jsonrpc": "2.0",
+                "id": 7,
+                "method": "tools/call",
+                "params": {"_meta": VALID_META, "name": "execute", "arguments": {"calls": [{"tool": "read_authed", "args": {}, "credential_refs": ["berth_cred"]}]}},
+            },
+            registry=reg,
+            gate_policy=_sample_gates(),
+            credential_vault=vault,
+            context=ctx,
+        )
+        self.assertFalse(b64_res["result"]["isError"])
+        out_str = json.dumps(b64_res["result"]["structuredContent"])
+        self.assertNotIn(TEST_SECRET, out_str)
+        self.assertNotIn(base64.b64encode(TEST_SECRET.encode()).decode(), out_str)
+        self.assertIn("<SEALED>", out_str)
+
+        # 3. Three-step batch expires before step 1: step 0 ($6) kept, steps 1 & 2 ($6) released
+        from datetime import datetime, timedelta, timezone
+        soon = (datetime.now(timezone.utc) + timedelta(seconds=5)).isoformat()
+        exp_ctx = ExecutionContext(
+            untrusted_input=False,
+            principal="operator-1",
+            expires_at=soon,
+            approval_verifier=lambda req: True,
+            spend_ledger=ledger,
+            utc_day="2026-12-30",
+        )
+        reg2 = _build_registry()
+        import time
+        reg2.register(ToolSpec(
+            name="slow_step",
+            description="Sleeps past expiry",
+            parameters={"type": "object", "properties": {}, "additionalProperties": False},
+            handler=lambda a, c: (time.sleep(0.05), {"ok": True})[1],
+            mutating=False,
+            default_cost_usd=0.0,
+        ))
+        short_ctx = ExecutionContext(
+            untrusted_input=False,
+            principal="operator-1",
+            expires_at=(datetime.now(timezone.utc) + timedelta(milliseconds=20)).isoformat(),
+            approval_verifier=lambda req: True,
+            spend_ledger=ledger,
+            utc_day="2026-12-30",
+        )
+        mid_exp = handle_mcp_request(
+            {
+                "jsonrpc": "2.0",
+                "id": 8,
+                "method": "tools/call",
+                "params": {
+                    "_meta": VALID_META,
+                    "name": "execute",
+                    "arguments": {
+                        "calls": [
+                            {"tool": "slow_step", "args": {}},
+                            {"tool": "deploy_ship", "args": {"target": "berth-a"}},
+                            {"tool": "deploy_ship", "args": {"target": "berth-b"}},
+                        ]
+                    },
+                },
+            },
+            registry=reg2,
+            gate_policy=_sample_gates(max_daily_cost_usd=20.0),
+            credential_vault=vault,
+            context=short_ctx,
+        )
+        self.assertTrue(mid_exp["result"]["isError"])
+        res_list = mid_exp["result"]["structuredContent"]["results"]
+        self.assertEqual(len(res_list), 3)
+        self.assertTrue(res_list[0]["ok"])
+        self.assertIn("expired", res_list[1]["error"])
+        self.assertEqual(res_list[2]["error"], "skipped after earlier failure")
+        self.assertEqual(ledger._spent_by_day.get("2026-12-30", 0.0), 0.0)
+
 
 if __name__ == "__main__":
     unittest.main()
